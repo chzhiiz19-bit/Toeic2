@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
 <meta name="theme-color" content="#4f46e5"/>
-<title>TOEIC Part 5 마스터 v12.8 Final</title>
+<title>TOEIC Part 5 마스터 v12.9 Final</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet"/>
@@ -130,7 +130,7 @@ body.dark .chunk{border-color:#475569}
 <body>
 <div class="topbar">
   <div class="brand">
-    <span class="ver-pill">v12.8 Final</span>
+    <span class="ver-pill">v12.9 Final</span>
     <span class="brand-title">TOEIC Part 5 마스터</span>
     <span class="pill ok" id="netBadge">🟢 오프라인 OK</span>
     <span class="pill" id="saveBadge">💾 저장됨</span>
@@ -251,6 +251,7 @@ let STATE = {
   dailyLog: {},         // 'YYYY-MM-DD' -> count
   activeExam: null,
   memoMastered: {},
+  memoWrongMap: {},
   ghToken: '',
   ghRepo: '',
   ghBranch: 'main'      // { testNo, idx, answers, times, elapsedMs, ratioNote, savedAt }
@@ -515,6 +516,7 @@ async function loadAll() {
       Object.assign(STATE.reflexWrongMap, lsData.reflexWrongMap || {});
       Object.assign(STATE.dailyLog, lsData.dailyLog || {});
       Object.assign(STATE.memoMastered, lsData.memoMastered || {});
+      Object.assign(STATE.memoWrongMap, lsData.memoWrongMap || {});
       if (lsData.activeExam) STATE.activeExam = lsData.activeExam;
       if (lsData.apiKey) STATE.apiKey = lsData.apiKey;
     }
@@ -525,6 +527,7 @@ async function loadAll() {
     STATE.reflexWrongMap = STATE.reflexWrongMap || {};
     STATE.dailyLog = STATE.dailyLog || {};
     STATE.memoMastered = STATE.memoMastered || {};
+    STATE.memoWrongMap = STATE.memoWrongMap || {};
     STATE.firstAttemptMap = STATE.firstAttemptMap || {};
     // Auto-migrate legacy solvedMap into firstAttemptMap once so existing progress is preserved
     Object.entries(STATE.solvedMap || {}).forEach(([qid, rec]) => {
@@ -1742,25 +1745,85 @@ function toggleMemoPeek(id) {
   if (el) el.classList.toggle('peek', Boolean(MEMO_PEEK[id]));
 }
 
-let MEMO_MODE = 'list'; // 'list' | 'quiz' | 'blank'
+let MEMO_MODE = 'list'; // 'list' | 'quiz' | 'blank' | 'classify'
 let MEMO_QUIZ = {
   active: false,
   dir: 'en2ko', // 'en2ko' | 'ko2en'
+  inputMode: 'choice', // 'choice' | 'typing' (for blank mode)
   autoMaster: true,
   onlyUnmastered: true,
+  wrongOnly: false,
   deck: [],
   idx: 0,
   answered: false,
   userPick: -1,
+  userTyped: '',
+  lastOk: false,
   okCnt: 0,
   badCnt: 0,
   retryIds: [],
   curOpts: [],
   curAnsIdx: 0,
+  curAnsText: '',
   curPrompt: '',
   curSub: '',
   curExplain: ''
 };
+
+let _SPLIT_MEMO_CACHE = null;
+
+function expandSingleMemoEntry(item) {
+  const en = (item.en || '').trim();
+  // Keep contrast/comparison items (" vs ") or killer formulas intact
+  if (item.cat === 'killer' || /\bvs\b/i.test(en)) {
+    return [{ ...item, splitId: item.id, parentId: item.id }];
+  }
+
+  // Pattern A: "verb1 / verb2 / verb3 A with B" or "be adj1 / adj2 / adj3 with"
+  const prefixMatch = en.match(/^(A\s+be\s+|be\s+)?([a-zA-Z]+(?:\s*\/\s*[a-zA-Z]+)+)(\s+.+)$/);
+  if (prefixMatch && item.cat === 'verb_struct') {
+    const pre = prefixMatch[1] || '';
+    const heads = prefixMatch[2].split(/\s*\/\s*/).map(s => s.trim()).filter(Boolean);
+    const tail = prefixMatch[3];
+    if (heads.length >= 2) {
+      return heads.map((h, i) => ({
+        ...item,
+        id: item.id,
+        splitId: `${item.id}_${i}`,
+        parentId: item.id,
+        en: (pre + h + tail).trim()
+      }));
+    }
+  }
+
+  // Pattern B: prep / conj / adv separated by " / " (e.g. "because of / due to / owing to")
+  if ((item.cat === 'prep' || item.cat === 'conj' || item.cat === 'adv') && en.includes(' / ')) {
+    const cleaned = en.replace(/\s*\+\s*(시점|기간|명사|숫자|S\s*\+\s*.*)$/i, '').replace(/\s*~$/, '');
+    const suffix = en.endsWith(' ~') ? ' ~' : '';
+    const parts = cleaned.split(/\s*\/\s*/).map(s => s.trim()).filter(s => s && !/^\[.*\]$/.test(s));
+    if (parts.length >= 2) {
+      return parts.map((p, i) => ({
+        ...item,
+        id: item.id,
+        splitId: `${item.id}_${i}`,
+        parentId: item.id,
+        en: (p.replace(/\s*~$/, '') + suffix).trim()
+      }));
+    }
+  }
+
+  return [{ ...item, splitId: item.id, parentId: item.id }];
+}
+
+function getSplitDriveMemo() {
+  if (_SPLIT_MEMO_CACHE) return _SPLIT_MEMO_CACHE;
+  const out = [];
+  DRIVE_MEMO.forEach(item => {
+    expandSingleMemoEntry(item).forEach(x => out.push(x));
+  });
+  _SPLIT_MEMO_CACHE = out;
+  return out;
+}
 
 const BLANK_PREPS = [
   'to V', 'Ving', 'from Ving', 'of', 'with', 'for', 'to', 'from', 'in', 'on', 'into', 'as', 'about', 'at', 'over', 'up to'
@@ -1768,11 +1831,11 @@ const BLANK_PREPS = [
 
 function buildBlankItem(item) {
   const en = item.en;
-  // Find target preposition/structure to blank out
   const patterns = [
     /\b(from\s+Ving)\b/,
     /\b(to\s+V)\b/,
     /\b(up\s+to)\b/,
+    /\b(yet)\b/,
     /\b(of|with|for|to|from|in|on|into|as|about|at)\b/
   ];
   let matched = null;
@@ -1790,8 +1853,16 @@ function buildBlankItem(item) {
     sub: `${item.ko} (${item.tag})`,
     opts,
     ansIdx: opts.indexOf(matched),
+    ansText: matched,
     explain: `${item.en} → ${item.ko}`
   };
+}
+
+function isPureClassifyItem(item) {
+  if (!['prep', 'conj', 'adv'].includes(item.cat)) return false;
+  // Exclude dual-use items (e.g. [접&전], [전/접부], vs comparisons) to guarantee 100% fair single answer
+  if (/\[.*&.*\]|\[전\/접|겸용|\bvs\b/i.test(item.en + ' ' + item.tag + ' ' + item.ko)) return false;
+  return true;
 }
 
 function prepareMemoQuizQuestion() {
@@ -1799,6 +1870,19 @@ function prepareMemoQuizQuestion() {
   if (!item) return;
   MEMO_QUIZ.answered = false;
   MEMO_QUIZ.userPick = -1;
+  MEMO_QUIZ.userTyped = '';
+  MEMO_QUIZ.lastOk = false;
+
+  if (MEMO_MODE === 'classify') {
+    const mapIdx = { prep: 0, conj: 1, adv: 2 };
+    MEMO_QUIZ.curPrompt = item.en.replace(/\s*~$/, '');
+    MEMO_QUIZ.curSub = '이 표현의 품사는? (전치사 / 부사절 접속사 / 접속부사)';
+    MEMO_QUIZ.curOpts = ['전치사 (+명사구)', '부사절 접속사 (+S+V)', '접속부사 (단독 ; ,)'];
+    MEMO_QUIZ.curAnsIdx = mapIdx[item.cat];
+    MEMO_QUIZ.curAnsText = MEMO_QUIZ.curOpts[mapIdx[item.cat]];
+    MEMO_QUIZ.curExplain = `${item.en} → ${item.ko} [${item.tag}]`;
+    return;
+  }
 
   if (MEMO_MODE === 'blank') {
     const b = buildBlankItem(item);
@@ -1807,41 +1891,61 @@ function prepareMemoQuizQuestion() {
       MEMO_QUIZ.curSub = b.sub;
       MEMO_QUIZ.curOpts = b.opts;
       MEMO_QUIZ.curAnsIdx = b.ansIdx;
+      MEMO_QUIZ.curAnsText = b.ansText;
       MEMO_QUIZ.curExplain = b.explain;
       return;
     }
   }
 
-  // 4-choice quiz (en2ko or ko2en)
-  const sameCat = DRIVE_MEMO.filter(x => x.cat === item.cat && x.id !== item.id);
-  const distractors = sameCat.sort(() => Math.random() - 0.5).slice(0, 3);
+  // 4-choice quiz (en2ko or ko2en) using split individual items!
+  const allSplit = getSplitDriveMemo();
+  const sameCat = allSplit.filter(x => x.cat === item.cat && x.parentId !== item.parentId);
+  // Pick 3 distractors with distinct meanings
+  const seenKo = new Set([item.ko]);
+  const distractors = [];
+  for (const cand of sameCat.sort(() => Math.random() - 0.5)) {
+    if (!seenKo.has(cand.ko)) {
+      seenKo.add(cand.ko);
+      distractors.push(cand);
+      if (distractors.length === 3) break;
+    }
+  }
+
   if (MEMO_QUIZ.dir === 'en2ko') {
     const opts = [item.ko, ...distractors.map(d => d.ko)].sort(() => Math.random() - 0.5);
     MEMO_QUIZ.curPrompt = item.en;
-    MEMO_QUIZ.curSub = `카테고리: ${item.tag} · 알맞은 뜻을 고르세요`;
+    MEMO_QUIZ.curSub = `단독 출제 · ${item.tag} · 알맞은 뜻을 고르세요`;
     MEMO_QUIZ.curOpts = opts;
     MEMO_QUIZ.curAnsIdx = opts.indexOf(item.ko);
+    MEMO_QUIZ.curAnsText = item.ko;
   } else {
     const opts = [item.en, ...distractors.map(d => d.en)].sort(() => Math.random() - 0.5);
     MEMO_QUIZ.curPrompt = item.ko;
-    MEMO_QUIZ.curSub = `카테고리: ${item.tag} · 알맞은 영어 표현을 고르세요`;
+    MEMO_QUIZ.curSub = `단독 출제 · ${item.tag} · 알맞은 영어 표현을 고르세요`;
     MEMO_QUIZ.curOpts = opts;
     MEMO_QUIZ.curAnsIdx = opts.indexOf(item.en);
+    MEMO_QUIZ.curAnsText = item.en;
   }
   MEMO_QUIZ.curExplain = `${item.en} — ${item.ko}`;
 }
 
 function startMemoQuiz(mode, count) {
   MEMO_MODE = mode;
-  let pool = DRIVE_MEMO.filter(x => (MEMO_CAT === 'all' || x.cat === MEMO_CAT));
-  if (MEMO_QUIZ.onlyUnmastered) {
-    pool = pool.filter(x => !STATE.memoMastered[x.id]);
+  const allSplit = getSplitDriveMemo();
+  let pool = allSplit.filter(x => {
+    if (mode === 'classify') return isPureClassifyItem(x);
+    return (MEMO_CAT === 'all' || x.cat === MEMO_CAT);
+  });
+  if (MEMO_QUIZ.wrongOnly) {
+    pool = pool.filter(x => STATE.memoWrongMap[x.splitId]);
+  } else if (MEMO_QUIZ.onlyUnmastered && mode !== 'classify') {
+    pool = pool.filter(x => !STATE.memoMastered[x.parentId]);
   }
   if (mode === 'blank') {
     pool = pool.filter(x => buildBlankItem(x) !== null);
   }
   if (!pool.length) {
-    toast(MEMO_QUIZ.onlyUnmastered ? '해당 카테고리의 미암기 항목이 없습니다! (전체 포함으로 풀어보세요)' : '출제 가능한 항목이 없습니다.');
+    toast(MEMO_QUIZ.wrongOnly ? '누적된 암기장 약점이 없습니다! 🎉' : '출제 가능한 항목이 없습니다.');
     return;
   }
   pool = pool.sort(() => Math.random() - 0.5);
@@ -1854,28 +1958,56 @@ function startMemoQuiz(mode, count) {
   MEMO_QUIZ.retryIds = [];
   prepareMemoQuizQuestion();
   render();
+  if (mode === 'blank' && MEMO_QUIZ.inputMode === 'typing') {
+    setTimeout(() => document.getElementById('memoTypeInp')?.focus(), 50);
+  }
 }
 
-function answerMemoQuiz(optIdx) {
-  if (MEMO_QUIZ.answered) return;
+function recordMemoQuizOutcome(isOk) {
   const item = MEMO_QUIZ.deck[MEMO_QUIZ.idx];
   MEMO_QUIZ.answered = true;
-  MEMO_QUIZ.userPick = optIdx;
-  const isOk = optIdx === MEMO_QUIZ.curAnsIdx;
+  MEMO_QUIZ.lastOk = isOk;
   if (isOk) {
     MEMO_QUIZ.okCnt++;
-    if (MEMO_QUIZ.autoMaster && item) {
-      STATE.memoMastered[item.id] = true;
+    if (item) {
+      if (STATE.memoWrongMap[item.splitId]) {
+        STATE.memoWrongMap[item.splitId]--;
+        if (STATE.memoWrongMap[item.splitId] <= 0) delete STATE.memoWrongMap[item.splitId];
+      }
+      if (MEMO_QUIZ.autoMaster && MEMO_MODE !== 'classify') {
+        STATE.memoMastered[item.parentId] = true;
+      }
       saveAll();
     }
   } else {
     MEMO_QUIZ.badCnt++;
-    if (item && !MEMO_QUIZ.retryIds.includes(item.id)) {
-      MEMO_QUIZ.retryIds.push(item.id);
-      MEMO_QUIZ.deck.push(item); // 끝장 재출제!
+    if (item) {
+      STATE.memoWrongMap[item.splitId] = (STATE.memoWrongMap[item.splitId] || 0) + 1;
+      saveAll();
+      if (!MEMO_QUIZ.retryIds.includes(item.splitId)) {
+        MEMO_QUIZ.retryIds.push(item.splitId);
+        MEMO_QUIZ.deck.push(item); // 세션 끝 재출제!
+      }
     }
   }
   render();
+}
+
+function answerMemoQuiz(optIdx) {
+  if (MEMO_QUIZ.answered) return;
+  MEMO_QUIZ.userPick = optIdx;
+  recordMemoQuizOutcome(optIdx === MEMO_QUIZ.curAnsIdx);
+}
+
+function submitMemoTyping() {
+  if (MEMO_QUIZ.answered) return;
+  const inp = document.getElementById('memoTypeInp');
+  const raw = (inp ? inp.value : MEMO_QUIZ.userTyped || '').trim();
+  if (!raw) { toast('답을 입력해 주세요!'); return; }
+  MEMO_QUIZ.userTyped = raw;
+  const norm = s => s.toLowerCase().replace(/\s+/g, ' ').trim();
+  const isOk = norm(raw) === norm(MEMO_QUIZ.curAnsText);
+  recordMemoQuizOutcome(isOk);
 }
 
 function nextMemoQuiz() {
@@ -1884,33 +2016,51 @@ function nextMemoQuiz() {
     prepareMemoQuizQuestion();
   } else {
     MEMO_QUIZ.active = false;
-    toast(`🎉 아웃풋 퀴즈 완료! 적중 ${MEMO_QUIZ.okCnt} / 오답 ${MEMO_QUIZ.badCnt}`);
+    toast(`🎉 아웃풋 완료! 적중 ${MEMO_QUIZ.okCnt} / 오답 ${MEMO_QUIZ.badCnt}`);
   }
   render();
+  if (MEMO_QUIZ.active && MEMO_MODE === 'blank' && MEMO_QUIZ.inputMode === 'typing') {
+    setTimeout(() => document.getElementById('memoTypeInp')?.focus(), 50);
+  }
 }
 
 function renderMemoQuizView() {
-  const modeLabel = MEMO_MODE === 'blank' ? '✍️ 빈칸 아웃풋 훈련' : '🎯 4지선다 스피드 퀴즈';
+  const allSplit = getSplitDriveMemo();
+  const wrongCnt = Object.keys(STATE.memoWrongMap || {}).length;
+  const modeTitle = MEMO_MODE === 'classify'
+    ? '⚡ 전접부 3분류 스피드 분류기'
+    : (MEMO_MODE === 'blank' ? '✍️ 빈칸 아웃풋 훈련 (단독 출제)' : '🎯 4지선다 스피드 퀴즈 (단독 출제)');
+
   if (!MEMO_QUIZ.active) {
     const chips = [{id:'all', name:'전체'}, ...MEMO_CATS].map(c => {
-      const items = DRIVE_MEMO.filter(x => c.id === 'all' || x.cat === c.id);
-      const rem = items.filter(x => !STATE.memoMastered[x.id]).length;
-      return `<button class="chip ${MEMO_CAT===c.id?'active':''}" onclick="MEMO_CAT='${c.id}';render()">${c.name} (${rem}/${items.length})</button>`;
+      const items = allSplit.filter(x => c.id === 'all' || x.cat === c.id);
+      return `<button class="chip ${MEMO_CAT===c.id?'active':''}" onclick="MEMO_CAT='${c.id}';render()">${c.name} (${items.length})</button>`;
     }).join('');
+    const classifyPoolCnt = allSplit.filter(isPureClassifyItem).length;
+
     return `<div class="card">
       <div class="row" style="margin-bottom:8px">
-        <h3 style="margin:0">${modeLabel}</h3>
-        <span class="badge ok">틀리면 자동 재출제</span>
+        <h3 style="margin:0">${modeTitle}</h3>
+        <span class="badge ok">단독 ${allSplit.length}항목</span>
       </div>
-      <div class="chips" style="flex-wrap:wrap;overflow:visible;margin-bottom:10px">${chips}</div>
       <div class="row" style="gap:6px;margin-bottom:10px">
+        <button class="btn ${!MEMO_QUIZ.wrongOnly?'btn-pri':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.wrongOnly=false;render()">📚 일반 출제</button>
+        <button class="btn ${MEMO_QUIZ.wrongOnly?'btn-bad':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.wrongOnly=true;render()">❌ 누적 약점만 털기 (${wrongCnt})</button>
+      </div>
+      ${MEMO_MODE !== 'classify' && !MEMO_QUIZ.wrongOnly ? `<div class="chips" style="flex-wrap:wrap;overflow:visible;margin-bottom:10px">${chips}</div>` : ''}
+      ${MEMO_MODE === 'classify' ? `<div style="font-size:12.5px;color:var(--sub);margin-bottom:12px">전치사·부사절 접속사·접속부사 순수 표현 <b>${classifyPoolCnt}개</b>를 1개씩 띄워 1초 품사 판별을 훈련합니다. (겸용 표현 제외)</div>` : ''}
+      ${MEMO_MODE !== 'classify' ? `<div class="row" style="gap:6px;margin-bottom:10px">
         <button class="btn ${MEMO_QUIZ.onlyUnmastered?'btn-pri':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.onlyUnmastered=!MEMO_QUIZ.onlyUnmastered;render()">${MEMO_QUIZ.onlyUnmastered ? '🎯 미암기만 출제 ON' : '📋 전체 항목 출제'}</button>
         <button class="btn ${MEMO_QUIZ.autoMaster?'btn-ok':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.autoMaster=!MEMO_QUIZ.autoMaster;render()">${MEMO_QUIZ.autoMaster ? '✅ 맞히면 자동 암기체크' : '⬜ 수동 체크 유지'}</button>
-      </div>
+      </div>` : ''}
       ${MEMO_MODE === 'quiz' ? `<div class="row" style="gap:6px;margin-bottom:12px">
         <button class="btn ${MEMO_QUIZ.dir==='en2ko'?'btn-indigo':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.dir='en2ko';render()">영어 → 뜻 맞히기</button>
         <button class="btn ${MEMO_QUIZ.dir==='ko2en'?'btn-indigo':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.dir='ko2en';render()">뜻 → 영어 꺼내기 (고효율)</button>
-      </div>` : `<div style="font-size:12px;color:var(--sub);margin-bottom:12px">동사 뒷구조·전치사 짝꿍(of/with/to/for/from/in/on/to V/Ving)을 [ ____ ]로 뚫어 실전처럼 꺼내봅니다.</div>`}
+      </div>` : ''}
+      ${MEMO_MODE === 'blank' ? `<div class="row" style="gap:6px;margin-bottom:12px">
+        <button class="btn ${MEMO_QUIZ.inputMode==='choice'?'btn-indigo':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.inputMode='choice';render()">🔘 4지선다 선택</button>
+        <button class="btn ${MEMO_QUIZ.inputMode==='typing'?'btn-warn':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.inputMode='typing';render()">⌨️ 직접 타이핑 (강력 인출)</button>
+      </div>` : ''}
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
         <button class="btn btn-pri" onclick="startMemoQuiz('${MEMO_MODE}', 10)">▶ 10문제</button>
         <button class="btn btn-pri" onclick="startMemoQuiz('${MEMO_MODE}', 20)">▶ 20문제</button>
@@ -1921,30 +2071,41 @@ function renderMemoQuizView() {
 
   const total = MEMO_QUIZ.deck.length;
   const pct = Math.round(((MEMO_QUIZ.idx + 1) / Math.max(1, total)) * 100);
-  const optsHtml = MEMO_QUIZ.curOpts.map((opt, i) => {
-    let cls = 'opt';
-    if (MEMO_QUIZ.answered) {
-      if (i === MEMO_QUIZ.curAnsIdx) cls += ' correct';
-      else if (i === MEMO_QUIZ.userPick) cls += ' wrong';
-    }
-    return `<button class="${cls}" style="padding:12px 14px;font-size:14.5px" onclick="answerMemoQuiz(${i})">
-      <span><b>(${String.fromCharCode(65+i)})</b> ${esc(opt)}</span>
-    </button>`;
-  }).join('');
+  const isTyping = MEMO_MODE === 'blank' && MEMO_QUIZ.inputMode === 'typing';
 
-  const isOk = MEMO_QUIZ.userPick === MEMO_QUIZ.curAnsIdx;
+  let answerUi = '';
+  if (isTyping) {
+    answerUi = !MEMO_QUIZ.answered
+      ? `<div class="row" style="gap:6px;margin-bottom:10px">
+           <input id="memoTypeInp" class="inp" style="flex:1;font-family:var(--font-en);font-weight:700;font-size:16px" placeholder="전치사/구조 직접 입력 (예: of, with, to V)..." value="${esc(MEMO_QUIZ.userTyped)}" onkeydown="if(event.key==='Enter')submitMemoTyping()"/>
+           <button class="btn btn-pri" onclick="submitMemoTyping()">확인</button>
+         </div>`
+      : `<div style="font-size:13.5px;margin-bottom:8px">내가 입력한 답: <b style="color:${MEMO_QUIZ.lastOk?'var(--ok)':'var(--bad)'}">${esc(MEMO_QUIZ.userTyped)}</b> · 정답: <b style="color:var(--ok)">${esc(MEMO_QUIZ.curAnsText)}</b></div>`;
+  } else {
+    answerUi = MEMO_QUIZ.curOpts.map((opt, i) => {
+      let cls = 'opt';
+      if (MEMO_QUIZ.answered) {
+        if (i === MEMO_QUIZ.curAnsIdx) cls += ' correct';
+        else if (i === MEMO_QUIZ.userPick) cls += ' wrong';
+      }
+      return `<button class="${cls}" style="padding:12px 14px;font-size:14.5px" onclick="answerMemoQuiz(${i})">
+        <span><b>(${String.fromCharCode(65+i)})</b> ${esc(opt)}</span>
+      </button>`;
+    }).join('');
+  }
+
   return `<div class="card">
     <div class="row" style="margin-bottom:6px">
       <button class="icon-btn" onclick="MEMO_QUIZ.active=false;render()">← 설정</button>
       <span class="badge">${MEMO_QUIZ.idx+1} / ${total} · 적중 ${MEMO_QUIZ.okCnt} / 오답 ${MEMO_QUIZ.badCnt}</span>
     </div>
     <div class="bar"><div style="width:${pct}%"></div></div>
-    <div style="font-family:var(--font-en);font-size:18px;font-weight:800;margin:14px 0 6px;line-height:1.5">${esc(MEMO_QUIZ.curPrompt)}</div>
+    <div style="font-family:var(--font-en);font-size:19px;font-weight:800;margin:14px 0 6px;line-height:1.5">${esc(MEMO_QUIZ.curPrompt)}</div>
     <div style="font-size:13px;color:var(--sub);margin-bottom:14px">${esc(MEMO_QUIZ.curSub)}</div>
-    ${optsHtml}
+    ${answerUi}
     ${MEMO_QUIZ.answered ? `
-      <div style="background:${isOk?'var(--ok-bg)':'var(--bad-bg)'};color:${isOk?'var(--ok)':'var(--bad)'};padding:11px 13px;border-radius:11px;font-size:13px;font-weight:700;margin:10px 0">
-        ${isOk ? (MEMO_QUIZ.autoMaster ? '✅ 정답! 암기 완료 자동 체크됨' : '✅ 정답!') : '❌ 오답! 세션 끝에 자동으로 다시 출제됩니다.'}<br/>
+      <div style="background:${MEMO_QUIZ.lastOk?'var(--ok-bg)':'var(--bad-bg)'};color:${MEMO_QUIZ.lastOk?'var(--ok)':'var(--bad)'};padding:11px 13px;border-radius:11px;font-size:13px;font-weight:700;margin:10px 0">
+        ${MEMO_QUIZ.lastOk ? '✅ 정답!' : '❌ 오답! 누적 약점 덱 등록 + 세션 끝 재출제'}<br/>
         <span style="color:var(--text);font-weight:600">${esc(MEMO_QUIZ.curExplain)}</span>
       </div>
       <button class="btn btn-pri" style="width:100%" onclick="nextMemoQuiz()">${MEMO_QUIZ.idx < total - 1 ? '다음 문제 ▶' : '🏁 결과 완료'}</button>
@@ -1953,10 +2114,11 @@ function renderMemoQuizView() {
 }
 
 function renderDriveMemo() {
-  const modeBar = `<div class="row" style="gap:6px;margin-bottom:10px">
-    <button class="btn ${MEMO_MODE==='list'?'btn-indigo':'btn-sub'}" style="flex:1;padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='list';MEMO_QUIZ.active=false;render()">📖 암기장</button>
-    <button class="btn ${MEMO_MODE==='quiz'?'btn-indigo':'btn-sub'}" style="flex:1;padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='quiz';MEMO_QUIZ.active=false;render()">🎯 4지선다 퀴즈</button>
-    <button class="btn ${MEMO_MODE==='blank'?'btn-indigo':'btn-sub'}" style="flex:1;padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='blank';MEMO_QUIZ.active=false;render()">✍️ 빈칸 아웃풋</button>
+  const modeBar = `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-bottom:10px">
+    <button class="btn ${MEMO_MODE==='list'?'btn-indigo':'btn-sub'}" style="padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='list';MEMO_QUIZ.active=false;render()">📖 암기장</button>
+    <button class="btn ${MEMO_MODE==='quiz'?'btn-indigo':'btn-sub'}" style="padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='quiz';MEMO_QUIZ.active=false;render()">🎯 단독 4지선다</button>
+    <button class="btn ${MEMO_MODE==='blank'?'btn-indigo':'btn-sub'}" style="padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='blank';MEMO_QUIZ.active=false;render()">✍️ 빈칸·타이핑</button>
+    <button class="btn ${MEMO_MODE==='classify'?'btn-indigo':'btn-sub'}" style="padding:8px 6px;font-size:12.5px" onclick="MEMO_MODE='classify';MEMO_QUIZ.active=false;render()">⚡ 전접부 3분류</button>
   </div>`;
   if (MEMO_MODE !== 'list') return modeBar + renderMemoQuizView();
 
@@ -2920,6 +3082,7 @@ function importJsonFile(ev) {
         Object.assign(STATE.reflexWrongMap, data.state.reflexWrongMap || {});
         Object.assign(STATE.dailyLog, data.state.dailyLog || {});
         Object.assign(STATE.memoMastered, data.state.memoMastered || {});
+        Object.assign(STATE.memoWrongMap, data.state.memoWrongMap || {});
         if (Array.isArray(data.state.chunksSaved)) STATE.chunksSaved = data.state.chunksSaved;
         if (Array.isArray(data.state.examHistory)) STATE.examHistory = data.state.examHistory;
       }
@@ -2936,7 +3099,7 @@ function importJsonFile(ev) {
 
 function exportJsonBackup() {
   const blob = new Blob([JSON.stringify({
-    version: '12.8',
+    version: '12.9',
     exportedAt: new Date().toISOString(),
     aiQuestions: STATE.aiQuestions,
     aiReflexCards: STATE.aiReflexCards,
@@ -2948,13 +3111,14 @@ function exportJsonBackup() {
       reflexWrongMap: STATE.reflexWrongMap,
       dailyLog: STATE.dailyLog,
       memoMastered: STATE.memoMastered,
+      memoWrongMap: STATE.memoWrongMap,
       examHistory: STATE.examHistory,
       chunksSaved: STATE.chunksSaved
     }
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `toeic_p5_v12_8_backup_${todayKey()}.json`;
+  a.download = `toeic_p5_v12_9_backup_${todayKey()}.json`;
   a.click();
 }
 
@@ -2982,7 +3146,7 @@ function downloadIndexHtml() {
 }
 
 function downloadSwJs() {
-  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-8-final';
+  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
