@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
 <meta name="theme-color" content="#4f46e5"/>
-<title>TOEIC Part 5 마스터 v12.9.1 Final</title>
+<title>TOEIC Part 5 마스터 v12.9.2 Final</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet"/>
@@ -65,6 +65,8 @@ body.focus-mode .brand-title,body.focus-mode #netBadge,body.focus-mode #saveBadg
 .q-sent{font-family:var(--font-en);font-size:19px;font-weight:600;line-height:1.8;margin:16px 0 18px;word-break:normal;overflow-wrap:break-word;color:var(--text);letter-spacing:-.01em}
 .blank{display:inline-block;min-width:82px;border-bottom:2.5px solid var(--pri);color:var(--pri);font-weight:800;text-align:center;padding:0 6px}
 .blind-mask{filter:blur(6px);opacity:.38;user-select:none;background:var(--chip);border-radius:6px;padding:0 4px;transition:filter .15s,opacity .15s}
+.opt-first-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--pri-bg);border:1px solid var(--pri);border-radius:12px;padding:9px 12px;margin:10px 0 12px;font-size:12.5px;font-weight:700;color:var(--pri)}
+.sent-after-opts{background:var(--bg);border:1.5px solid var(--border);border-radius:14px;padding:13px 15px;margin:12px 0 14px;font-family:var(--font-en);font-size:17.5px;font-weight:600;line-height:1.75}
 .blind-reveal-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--warn-bg);border:1px dashed var(--warn-border);border-radius:11px;padding:8px 12px;margin:-6px 0 14px;font-size:12.5px;font-weight:700;color:var(--warn)}
 .opt{width:100%;text-align:left;background:var(--bg);border:1.5px solid var(--border);border-radius:13px;padding:14px 16px;margin-bottom:10px;font-family:var(--font-en);font-size:15.5px;font-weight:600;color:var(--text);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;line-height:1.45}
 .opt.sel{border-color:var(--pri);background:var(--pri-bg)}
@@ -130,7 +132,7 @@ body.dark .chunk{border-color:#475569}
 <body>
 <div class="topbar">
   <div class="brand">
-    <span class="ver-pill">v12.9.1 Final</span>
+    <span class="ver-pill">v12.9.2 Final</span>
     <span class="brand-title">TOEIC Part 5 마스터</span>
     <span class="pill ok" id="netBadge">🟢 오프라인 OK</span>
     <span class="pill" id="saveBadge">💾 저장됨</span>
@@ -252,6 +254,8 @@ let STATE = {
   activeExam: null,
   memoMastered: {},
   memoWrongMap: {},
+  drillOptFirst: true,
+  drillPeekAnswer: false,
   ghToken: '',
   ghRepo: '',
   ghBranch: 'main'      // { testNo, idx, answers, times, elapsedMs, ratioNote, savedAt }
@@ -517,6 +521,8 @@ async function loadAll() {
       Object.assign(STATE.dailyLog, lsData.dailyLog || {});
       Object.assign(STATE.memoMastered, lsData.memoMastered || {});
       Object.assign(STATE.memoWrongMap, lsData.memoWrongMap || {});
+      if (typeof lsData.drillOptFirst === 'boolean') STATE.drillOptFirst = lsData.drillOptFirst;
+      if (typeof lsData.drillPeekAnswer === 'boolean') STATE.drillPeekAnswer = lsData.drillPeekAnswer;
       if (lsData.activeExam) STATE.activeExam = lsData.activeExam;
       if (lsData.apiKey) STATE.apiKey = lsData.apiKey;
     }
@@ -528,6 +534,8 @@ async function loadAll() {
     STATE.dailyLog = STATE.dailyLog || {};
     STATE.memoMastered = STATE.memoMastered || {};
     STATE.memoWrongMap = STATE.memoWrongMap || {};
+    if (typeof STATE.drillOptFirst !== 'boolean') STATE.drillOptFirst = true;
+    if (typeof STATE.drillPeekAnswer !== 'boolean') STATE.drillPeekAnswer = false;
     STATE.firstAttemptMap = STATE.firstAttemptMap || {};
     // Auto-migrate legacy solvedMap into firstAttemptMap once so existing progress is preserved
     Object.entries(STATE.solvedMap || {}).forEach(([qid, rec]) => {
@@ -824,6 +832,90 @@ function startExam(testNo) {
   render();
 }
 
+let _OPT_FIRST_TIMER = null;
+
+function getOptFirstRemainingSec(qId) {
+  if (!qId) return 3;
+  if (SESSION.optFirstRevealedMap && SESSION.optFirstRevealedMap[qId]) return 0;
+  const start = (SESSION.optFirstStartMap && SESSION.optFirstStartMap[qId]) || Date.now();
+  const elapsed = (Date.now() - start) / 1000;
+  return Math.max(0, Math.ceil(3 - elapsed));
+}
+
+function revealSentenceAfterOptFirst(qId) {
+  SESSION.optFirstRevealedMap = SESSION.optFirstRevealedMap || {};
+  SESSION.optFirstRevealedMap[qId] = true;
+  clearInterval(_OPT_FIRST_TIMER);
+  _OPT_FIRST_TIMER = null;
+  render();
+}
+
+function toggleDrillOptFirst() {
+  STATE.drillOptFirst = !STATE.drillOptFirst;
+  if (STATE.drillOptFirst && SESSION.list && SESSION.list[SESSION.idx]) {
+    const curId = SESSION.list[SESSION.idx].id;
+    SESSION.optFirstStartMap = SESSION.optFirstStartMap || {};
+    SESSION.optFirstRevealedMap = SESSION.optFirstRevealedMap || {};
+    SESSION.optFirstStartMap[curId] = Date.now();
+    SESSION.optFirstRevealedMap[curId] = false;
+  }
+  saveAll();
+  render();
+}
+
+function toggleDrillPeekAnswer() {
+  STATE.drillPeekAnswer = !STATE.drillPeekAnswer;
+  if (SESSION.list && SESSION.list[SESSION.idx]) {
+    const curId = SESSION.list[SESSION.idx].id;
+    SESSION.peekAnswerMap = SESSION.peekAnswerMap || {};
+    SESSION.peekAnswerMap[curId] = STATE.drillPeekAnswer;
+  }
+  saveAll();
+  render();
+}
+
+function revealCurrentPeekAnswer(qId) {
+  SESSION.peekAnswerMap = SESSION.peekAnswerMap || {};
+  SESSION.peekAnswerMap[qId] = true;
+  render();
+}
+
+function syncOptFirstCountdown() {
+  clearInterval(_OPT_FIRST_TIMER);
+  _OPT_FIRST_TIMER = null;
+  if (STATE.tab !== 'practice' || !PRACTICE_ACTIVE || STATE.mode !== 'drill') return;
+  if (!STATE.drillOptFirst) return;
+  const q = SESSION.list && SESSION.list[SESSION.idx];
+  if (!q || SESSION.answers[q.id]) return;
+  SESSION.optFirstStartMap = SESSION.optFirstStartMap || {};
+  SESSION.optFirstRevealedMap = SESSION.optFirstRevealedMap || {};
+  if (SESSION.optFirstRevealedMap[q.id]) return;
+  if (!SESSION.optFirstStartMap[q.id]) SESSION.optFirstStartMap[q.id] = Date.now();
+
+  _OPT_FIRST_TIMER = setInterval(() => {
+    if (STATE.tab !== 'practice' || !PRACTICE_ACTIVE || STATE.mode !== 'drill' || !STATE.drillOptFirst) {
+      clearInterval(_OPT_FIRST_TIMER);
+      _OPT_FIRST_TIMER = null;
+      return;
+    }
+    const curQ = SESSION.list && SESSION.list[SESSION.idx];
+    if (!curQ || curQ.id !== q.id || SESSION.answers[curQ.id]) {
+      clearInterval(_OPT_FIRST_TIMER);
+      _OPT_FIRST_TIMER = null;
+      return;
+    }
+    const rem = getOptFirstRemainingSec(curQ.id);
+    const badge = document.getElementById('optFirstTimerBadge');
+    if (badge) badge.textContent = rem > 0 ? `⏳ ${rem}초` : '✅ 지문 공개 완료';
+    if (rem <= 0) {
+      SESSION.optFirstRevealedMap[curQ.id] = true;
+      clearInterval(_OPT_FIRST_TIMER);
+      _OPT_FIRST_TIMER = null;
+      render();
+    }
+  }, 250);
+}
+
 function revealBlindOptions(qId) {
   SESSION.revealedMap[qId] = true;
   render();
@@ -854,6 +946,7 @@ function selectOption(optKey) {
 
 function commitSingleGrade(q, userAns, sec) {
   if (SESSION.committedMap[q.id]) return;
+  if (STATE.mode === 'drill' && SESSION.peekAnswerMap && SESSION.peekAnswerMap[q.id]) return;
   SESSION.committedMap[q.id] = true;
   const isCorrect = userAns === q.answer;
   const now = Date.now();
@@ -1192,6 +1285,7 @@ function openGrammarGlossaryModal() {
 }
 
 function renderExplanation(q, userAns) {
+  const isPeekedOnly = !userAns && Boolean(SESSION.peekAnswerMap && SESSION.peekAnswerMap[q.id]);
   const isOk = userAns === q.answer;
   const needKoBtn = !isKoreanExplanationValid(q);
   const wrongBanner = (!isOk && userAns)
@@ -1221,7 +1315,7 @@ function renderExplanation(q, userAns) {
 
   return `<div class="exp-box">
     <div class="row" style="margin-bottom:8px">
-      <span class="badge ${isOk ? 'ok' : ''}">${isOk ? '✅ 정답 적중' : '❌ 오답 정밀 분석'} · ${esc(q.trapType || '핵심 유형')}</span>
+      <span class="badge ${isOk ? 'ok' : (isPeekedOnly ? 'warn' : '')}">${isPeekedOnly ? '💡 정답·해설 미리보기 (통계 미반영)' : (isOk ? '✅ 정답 적중' : '❌ 오답 정밀 분석')} · ${esc(q.trapType || '핵심 유형')}</span>
       <div class="row" style="gap:5px">
         <button class="icon-btn" style="padding:4px 8px;font-size:11px" onclick="openGrammarGlossaryModal()">📘 용어사전</button>
         ${!isOk ? `<button class="btn btn-warn" style="padding:5px 9px;font-size:11px" ${isTwinLoading?'disabled':''} onclick="generateTwinQuestion('${q.id}')">${isTwinLoading ? '⏳ 쌍둥이 생성중...' : '🧬 쌍둥이 변형문제 풀기'}</button>` : ''}
@@ -1404,12 +1498,18 @@ function renderPractice() {
 
   const q = SESSION.list[SESSION.idx];
   const userAns = SESSION.answers[q.id];
-  const showExp = (STATE.mode === 'drill') ? Boolean(userAns) : SESSION.graded;
+  const isDrill = STATE.mode === 'drill';
+  const isPeeked = isDrill && !userAns && Boolean(SESSION.peekAnswerMap && SESSION.peekAnswerMap[q.id]);
+  const showExp = isDrill ? (Boolean(userAns) || isPeeked) : SESSION.graded;
   const filledBlank = showExp ? `<span class="blank">${esc(q.options[q.answer])}</span>` : `<span class="blank">_____</span>`;
   const isStarred = Boolean(STATE.flaggedMap[q.id]);
 
+  const optFirstOn = isDrill && Boolean(STATE.drillOptFirst) && !showExp;
+  const remOptSec = optFirstOn ? getOptFirstRemainingSec(q.id) : 0;
+  const sentRevealedByOptFirst = !optFirstOn || remOptSec <= 0 || Boolean(SESSION.optFirstRevealedMap && SESSION.optFirstRevealedMap[q.id]);
+
   const isBlindActive = STATE.blind && Boolean(q.blindEligible);
-  const isSentenceMasked = isBlindActive && !showExp && !SESSION.revealedMap[q.id];
+  const isSentenceMasked = isBlindActive && !showExp && !SESSION.revealedMap[q.id] && sentRevealedByOptFirst;
   const sentHtml = isSentenceMasked
     ? buildBlindSentenceHtml(q.sentence, filledBlank)
     : esc(q.sentence).replace(/_{2,}/g, filledBlank);
@@ -1426,6 +1526,22 @@ function renderPractice() {
          <button class="icon-btn" style="padding:4px 9px;font-size:11.5px" onclick="revealBlindOptions('${q.id}')">👁️ 전체 문장 보기</button>
        </div>` : '';
 
+  const drillHelperBar = isDrill ? `
+    <div class="row" style="gap:6px;margin:10px 0 6px">
+      <button class="icon-btn ${STATE.drillOptFirst?'active':''}" style="flex:1;justify-content:center;padding:7px 8px;font-size:12px" onclick="toggleDrillOptFirst()">
+        ${STATE.drillOptFirst ? '👁️ 보기 먼저(3초) ON' : '👁️ 보기 먼저(3초) OFF'}
+      </button>
+      <button class="icon-btn ${STATE.drillPeekAnswer?'active':''}" style="flex:1;justify-content:center;padding:7px 8px;font-size:12px" onclick="toggleDrillPeekAnswer()">
+        ${STATE.drillPeekAnswer ? '💡 정답·해설 바로보기 ON' : '💡 정답·해설 바로보기'}
+      </button>
+    </div>` : '';
+
+  const optFirstBar = optFirstOn ? `
+    <div class="opt-first-bar">
+      <span>👀 보기(A~D)로 문법·어휘 유형부터 3초 판별! <b id="optFirstTimerBadge">⏳ ${remOptSec}초</b></span>
+      <button class="icon-btn" style="padding:4px 9px;font-size:11.5px" onclick="revealSentenceAfterOptFirst('${q.id}')">📄 바로 지문 보기</button>
+    </div>` : '';
+
   const optsHtml = ['A','B','C','D'].map(k => {
     let cls = 'opt';
     if (showExp) {
@@ -1439,6 +1555,10 @@ function renderPractice() {
       ${showExp ? `<span style="font-size:12px">${esc(q.optPos[k])}</span>` : ''}
     </button>`;
   }).join('');
+
+  const peekTriggerBtn = (isDrill && !showExp)
+    ? `<button class="btn btn-outline" style="width:100%;margin-top:4px;padding:10px;font-size:13px" onclick="revealCurrentPeekAnswer('${q.id}')">💡 지문·정답·해설 바로 보기 (기록 미반영)</button>`
+    : '';
 
   const midBtn = STATE.mode === 'exam'
     ? `<button class="btn btn-ok" onclick="gradeNow()">🏁 채점 (${Object.keys(SESSION.answers).length})</button>`
@@ -1457,9 +1577,17 @@ function renderPractice() {
           <button class="icon-btn" style="${isStarred?'background:var(--warn-bg);color:var(--warn);border-color:var(--warn)':''}" onclick="toggleFlag('${q.id}')">${isStarred ? '⭐' : '☆'}</button>
         </div>
       </div>
-      <div class="q-sent">${sentHtml}</div>
-      ${blindRevealBar}
-      ${optsHtml}
+      ${drillHelperBar}
+      ${optFirstOn ? `
+        ${optFirstBar}
+        ${optsHtml}
+        ${sentRevealedByOptFirst ? `<div class="sent-after-opts">${sentHtml}</div>${blindRevealBar}` : `<div style="font-size:12px;color:var(--sub);text-align:center;padding:8px 0">3초 뒤(또는 '바로 지문 보기' 클릭 시) 지문이 아래에 나타납니다.</div>`}
+      ` : `
+        <div class="q-sent">${sentHtml}</div>
+        ${blindRevealBar}
+        ${optsHtml}
+        ${peekTriggerBtn}
+      `}
       ${showExp ? renderExplanation(q, userAns) : ''}
       <div class="card-actions">
         <button class="btn btn-outline" ${isFirstNav?'disabled':''} onclick="moveQ(-1)">◀ ${SESSION.graded && SESSION.wrongOnlyView?'이전 오답':'이전'}</button>
@@ -3104,6 +3232,8 @@ function importJsonFile(ev) {
         Object.assign(STATE.dailyLog, data.state.dailyLog || {});
         Object.assign(STATE.memoMastered, data.state.memoMastered || {});
         Object.assign(STATE.memoWrongMap, data.state.memoWrongMap || {});
+        if (typeof data.state.drillOptFirst === 'boolean') STATE.drillOptFirst = data.state.drillOptFirst;
+        if (typeof data.state.drillPeekAnswer === 'boolean') STATE.drillPeekAnswer = data.state.drillPeekAnswer;
         if (Array.isArray(data.state.chunksSaved)) STATE.chunksSaved = data.state.chunksSaved;
         if (Array.isArray(data.state.examHistory)) STATE.examHistory = data.state.examHistory;
       }
@@ -3120,7 +3250,7 @@ function importJsonFile(ev) {
 
 function exportJsonBackup() {
   const blob = new Blob([JSON.stringify({
-    version: '12.9.1',
+    version: '12.9.2',
     exportedAt: new Date().toISOString(),
     aiQuestions: STATE.aiQuestions,
     aiReflexCards: STATE.aiReflexCards,
@@ -3133,13 +3263,15 @@ function exportJsonBackup() {
       dailyLog: STATE.dailyLog,
       memoMastered: STATE.memoMastered,
       memoWrongMap: STATE.memoWrongMap,
+      drillOptFirst: STATE.drillOptFirst,
+      drillPeekAnswer: STATE.drillPeekAnswer,
       examHistory: STATE.examHistory,
       chunksSaved: STATE.chunksSaved
     }
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `toeic_p5_v12_9_1_backup_${todayKey()}.json`;
+  a.download = `toeic_p5_v12_9_2_backup_${todayKey()}.json`;
   a.click();
 }
 
@@ -3167,7 +3299,7 @@ function downloadIndexHtml() {
 }
 
 function downloadSwJs() {
-  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-1-final';
+  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-2-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
@@ -3212,6 +3344,7 @@ function render() {
   else if (STATE.tab === 'review') app.innerHTML = renderReview();
   else if (STATE.tab === 'stats') app.innerHTML = renderStats();
   else if (STATE.tab === 'settings') app.innerHTML = renderSettings();
+  syncOptFirstCountdown();
 }
 
 // Keyboard shortcuts for desktop/tablet/foldable keyboard speed drills
