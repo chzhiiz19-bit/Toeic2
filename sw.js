@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toeic-p5-master-v12-9-3-final';
+const CACHE_NAME = 'toeic-p5-master-v12-9-4-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
