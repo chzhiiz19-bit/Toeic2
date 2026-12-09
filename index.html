@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
 <meta name="theme-color" content="#4f46e5"/>
-<title>TOEIC Part 5 마스터 v12.9.2 Final</title>
+<title>TOEIC Part 5 마스터 v12.9.3 Final</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet"/>
@@ -65,6 +65,13 @@ body.focus-mode .brand-title,body.focus-mode #netBadge,body.focus-mode #saveBadg
 .q-sent{font-family:var(--font-en);font-size:19px;font-weight:600;line-height:1.8;margin:16px 0 18px;word-break:normal;overflow-wrap:break-word;color:var(--text);letter-spacing:-.01em}
 .blank{display:inline-block;min-width:82px;border-bottom:2.5px solid var(--pri);color:var(--pri);font-weight:800;text-align:center;padding:0 6px}
 .blind-mask{filter:blur(6px);opacity:.38;user-select:none;background:var(--chip);border-radius:6px;padding:0 4px;transition:filter .15s,opacity .15s}
+.full-blind-mask{filter:blur(7px);opacity:.28;user-select:none;background:var(--chip);border-radius:8px;padding:2px 6px;transition:filter .18s,opacity .18s}
+.opt-wrap{display:flex;align-items:stretch;gap:7px;margin-bottom:10px}
+.opt-wrap .opt{margin-bottom:0;flex:1}
+.opt.struck{opacity:.42;text-decoration:line-through;background:var(--chip)}
+.strike-btn{border:1.5px solid var(--border);background:var(--card);color:var(--sub);border-radius:13px;padding:0 11px;font-size:12px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;font-family:var(--font-ko);white-space:nowrap}
+.strike-btn.on{background:var(--bad-bg);color:var(--bad);border-color:var(--bad-border)}
+.swipe-hint{font-size:11.5px;font-weight:700;color:var(--sub);text-align:center;margin-top:10px;opacity:.85}
 .opt-first-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--pri-bg);border:1px solid var(--pri);border-radius:12px;padding:9px 12px;margin:10px 0 12px;font-size:12.5px;font-weight:700;color:var(--pri)}
 .sent-after-opts{background:var(--bg);border:1.5px solid var(--border);border-radius:14px;padding:13px 15px;margin:12px 0 14px;font-family:var(--font-en);font-size:17.5px;font-weight:600;line-height:1.75}
 .blind-reveal-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--warn-bg);border:1px dashed var(--warn-border);border-radius:11px;padding:8px 12px;margin:-6px 0 14px;font-size:12.5px;font-weight:700;color:var(--warn)}
@@ -132,7 +139,7 @@ body.dark .chunk{border-color:#475569}
 <body>
 <div class="topbar">
   <div class="brand">
-    <span class="ver-pill">v12.9.2 Final</span>
+    <span class="ver-pill">v12.9.3 Final</span>
     <span class="brand-title">TOEIC Part 5 마스터</span>
     <span class="pill ok" id="netBadge">🟢 오프라인 OK</span>
     <span class="pill" id="saveBadge">💾 저장됨</span>
@@ -880,6 +887,26 @@ function revealCurrentPeekAnswer(qId) {
   render();
 }
 
+function toggleOptionStrike(qId, optKey) {
+  SESSION.struckMap = SESSION.struckMap || {};
+  SESSION.struckMap[qId] = SESSION.struckMap[qId] || {};
+  SESSION.struckMap[qId][optKey] = !SESSION.struckMap[qId][optKey];
+  render();
+}
+
+function jumpNextUnsolvedInSession() {
+  if (!SESSION.list || !SESSION.list.length) return;
+  for (let step = 1; step <= SESSION.list.length; step++) {
+    const candIdx = (SESSION.idx + step) % SESSION.list.length;
+    const candQ = SESSION.list[candIdx];
+    if (candQ && !SESSION.answers[candQ.id]) {
+      jumpToQ(candIdx);
+      return;
+    }
+  }
+  toast('🎉 현재 세션의 모든 문제를 풀었습니다!');
+}
+
 function syncOptFirstCountdown() {
   clearInterval(_OPT_FIRST_TIMER);
   _OPT_FIRST_TIMER = null;
@@ -906,7 +933,7 @@ function syncOptFirstCountdown() {
     }
     const rem = getOptFirstRemainingSec(curQ.id);
     const badge = document.getElementById('optFirstTimerBadge');
-    if (badge) badge.textContent = rem > 0 ? `⏳ ${rem}초` : '✅ 지문 공개 완료';
+    if (badge) badge.textContent = rem > 0 ? `⏳ ${rem}초` : '✅ 지문 공개';
     if (rem <= 0) {
       SESSION.optFirstRevealedMap[curQ.id] = true;
       clearInterval(_OPT_FIRST_TIMER);
@@ -914,6 +941,63 @@ function syncOptFirstCountdown() {
       render();
     }
   }, 250);
+}
+
+let _DRILL_SWIPE_BOUND = false;
+let _SWIPE_START_X = 0;
+let _SWIPE_START_Y = 0;
+let _SWIPE_IN_CARD = false;
+
+function bindDrillSwipeGesture() {
+  if (_DRILL_SWIPE_BOUND) return;
+  _DRILL_SWIPE_BOUND = true;
+  const appEl = document.getElementById('app');
+  if (!appEl) return;
+
+  appEl.addEventListener('touchstart', e => {
+    if (STATE.tab !== 'practice' || !PRACTICE_ACTIVE || STATE.mode !== 'drill') {
+      _SWIPE_IN_CARD = false;
+      return;
+    }
+    if (!e.touches || e.touches.length !== 1) {
+      _SWIPE_IN_CARD = false;
+      return;
+    }
+    const card = e.target.closest('.card');
+    if (!card || e.target.closest('.chips, .wrong-chips, .modal-bg, input, textarea')) {
+      _SWIPE_IN_CARD = false;
+      return;
+    }
+    _SWIPE_IN_CARD = true;
+    _SWIPE_START_X = e.touches[0].clientX;
+    _SWIPE_START_Y = e.touches[0].clientY;
+  }, { passive: true });
+
+  appEl.addEventListener('touchend', e => {
+    if (!_SWIPE_IN_CARD) return;
+    _SWIPE_IN_CARD = false;
+    if (STATE.tab !== 'practice' || !PRACTICE_ACTIVE || STATE.mode !== 'drill') return;
+    if (!e.changedTouches || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - _SWIPE_START_X;
+    const dy = e.changedTouches[0].clientY - _SWIPE_START_Y;
+    if (Math.abs(dx) >= 65 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0) {
+        if (SESSION.idx < SESSION.list.length - 1) {
+          toast('다음 문제 ▶');
+          moveQ(1);
+        } else {
+          toast('마지막 문제입니다.');
+        }
+      } else {
+        if (SESSION.idx > 0) {
+          toast('◀ 이전 문제');
+          moveQ(-1);
+        } else {
+          toast('첫 번째 문제입니다.');
+        }
+      }
+    }
+  }, { passive: true });
 }
 
 function revealBlindOptions(qId) {
@@ -1506,13 +1590,20 @@ function renderPractice() {
 
   const optFirstOn = isDrill && Boolean(STATE.drillOptFirst) && !showExp;
   const remOptSec = optFirstOn ? getOptFirstRemainingSec(q.id) : 0;
-  const sentRevealedByOptFirst = !optFirstOn || remOptSec <= 0 || Boolean(SESSION.optFirstRevealedMap && SESSION.optFirstRevealedMap[q.id]);
+  const isFullBlindActive = optFirstOn && remOptSec > 0 && !(SESSION.optFirstRevealedMap && SESSION.optFirstRevealedMap[q.id]);
 
   const isBlindActive = STATE.blind && Boolean(q.blindEligible);
-  const isSentenceMasked = isBlindActive && !showExp && !SESSION.revealedMap[q.id] && sentRevealedByOptFirst;
-  const sentHtml = isSentenceMasked
-    ? buildBlindSentenceHtml(q.sentence, filledBlank)
-    : esc(q.sentence).replace(/_{2,}/g, filledBlank);
+  const isPartialBlindActive = !isFullBlindActive && isBlindActive && !showExp && !SESSION.revealedMap[q.id];
+
+  let sentHtml = '';
+  if (isFullBlindActive) {
+    const rawWithBlank = esc(q.sentence).replace(/_{2,}/g, filledBlank);
+    sentHtml = `<span class="full-blind-mask">${rawWithBlank}</span>`;
+  } else if (isPartialBlindActive) {
+    sentHtml = buildBlindSentenceHtml(q.sentence, filledBlank);
+  } else {
+    sentHtml = esc(q.sentence).replace(/_{2,}/g, filledBlank);
+  }
 
   const blindStatusBadge = !STATE.blind ? '' : (
     q.blindEligible
@@ -1520,40 +1611,51 @@ function renderPractice() {
       : `<span class="badge save">📖 문맥 판별 (전체 공개)</span>`
   );
 
-  const blindRevealBar = isSentenceMasked
+  const blindRevealBar = isPartialBlindActive
     ? `<div class="blind-reveal-bar">
          <span>⚡ 앞뒤 2~3단어와 보기만 보고 3초 컷!</span>
          <button class="icon-btn" style="padding:4px 9px;font-size:11.5px" onclick="revealBlindOptions('${q.id}')">👁️ 전체 문장 보기</button>
        </div>` : '';
 
+  const unsolvedLeftInSession = isDrill ? SESSION.list.filter(item => !SESSION.answers[item.id]).length : 0;
+
   const drillHelperBar = isDrill ? `
     <div class="row" style="gap:6px;margin:10px 0 6px">
-      <button class="icon-btn ${STATE.drillOptFirst?'active':''}" style="flex:1;justify-content:center;padding:7px 8px;font-size:12px" onclick="toggleDrillOptFirst()">
-        ${STATE.drillOptFirst ? '👁️ 보기 먼저(3초) ON' : '👁️ 보기 먼저(3초) OFF'}
+      <button class="icon-btn ${STATE.drillOptFirst?'active':''}" style="flex:1;justify-content:center;padding:7px 6px;font-size:11.5px" onclick="toggleDrillOptFirst()">
+        ${STATE.drillOptFirst ? '🙈 3초 블라인드 ON' : '🙈 3초 블라인드 OFF'}
       </button>
-      <button class="icon-btn ${STATE.drillPeekAnswer?'active':''}" style="flex:1;justify-content:center;padding:7px 8px;font-size:12px" onclick="toggleDrillPeekAnswer()">
-        ${STATE.drillPeekAnswer ? '💡 정답·해설 바로보기 ON' : '💡 정답·해설 바로보기'}
+      <button class="icon-btn ${STATE.drillPeekAnswer?'active':''}" style="flex:1;justify-content:center;padding:7px 6px;font-size:11.5px" onclick="toggleDrillPeekAnswer()">
+        ${STATE.drillPeekAnswer ? '💡 정답바로보기 ON' : '💡 정답바로보기'}
       </button>
+      ${unsolvedLeftInSession > 0 ? `<button class="icon-btn" style="padding:7px 8px;font-size:11.5px" onclick="jumpNextUnsolvedInSession()" title="미풀이 문제로 이동">⏭️ 미풀이(${unsolvedLeftInSession})</button>` : ''}
     </div>` : '';
 
-  const optFirstBar = optFirstOn ? `
+  const fullBlindBar = isFullBlindActive ? `
     <div class="opt-first-bar">
-      <span>👀 보기(A~D)로 문법·어휘 유형부터 3초 판별! <b id="optFirstTimerBadge">⏳ ${remOptSec}초</b></span>
-      <button class="icon-btn" style="padding:4px 9px;font-size:11.5px" onclick="revealSentenceAfterOptFirst('${q.id}')">📄 바로 지문 보기</button>
+      <span>🙈 3초 지문 블라인드 중 · 보기(A~D) 먼저 스캔! <b id="optFirstTimerBadge">⏳ ${remOptSec}초</b></span>
+      <button class="icon-btn" style="padding:4px 9px;font-size:11.5px" onclick="revealSentenceAfterOptFirst('${q.id}')">👁️ 바로 지문 보기</button>
     </div>` : '';
 
+  const struckForQ = (SESSION.struckMap && SESSION.struckMap[q.id]) || {};
   const optsHtml = ['A','B','C','D'].map(k => {
+    const isStruck = !showExp && Boolean(struckForQ[k]);
     let cls = 'opt';
     if (showExp) {
       if (k === q.answer) cls += ' correct';
       else if (k === userAns) cls += ' wrong';
-    } else if (k === userAns) {
-      cls += ' sel';
+    } else {
+      if (k === userAns) cls += ' sel';
+      if (isStruck) cls += ' struck';
     }
-    return `<button class="${cls}" onclick="selectOption('${k}')">
+    const btnHtml = `<button class="${cls}" onclick="selectOption('${k}')">
       <span><b>(${k})</b> ${esc(q.options[k])}</span>
       ${showExp ? `<span style="font-size:12px">${esc(q.optPos[k])}</span>` : ''}
     </button>`;
+    if (showExp) return btnHtml;
+    return `<div class="opt-wrap">
+      ${btnHtml}
+      <button class="strike-btn ${isStruck?'on':''}" onclick="toggleOptionStrike('${q.id}','${k}')" title="보기 소거">${isStruck ? '↩' : '✕'}</button>
+    </div>`;
   }).join('');
 
   const peekTriggerBtn = (isDrill && !showExp)
@@ -1578,22 +1680,18 @@ function renderPractice() {
         </div>
       </div>
       ${drillHelperBar}
-      ${optFirstOn ? `
-        ${optFirstBar}
-        ${optsHtml}
-        ${sentRevealedByOptFirst ? `<div class="sent-after-opts">${sentHtml}</div>${blindRevealBar}` : `<div style="font-size:12px;color:var(--sub);text-align:center;padding:8px 0">3초 뒤(또는 '바로 지문 보기' 클릭 시) 지문이 아래에 나타납니다.</div>`}
-      ` : `
-        <div class="q-sent">${sentHtml}</div>
-        ${blindRevealBar}
-        ${optsHtml}
-        ${peekTriggerBtn}
-      `}
+      ${fullBlindBar}
+      <div class="q-sent">${sentHtml}</div>
+      ${blindRevealBar}
+      ${optsHtml}
+      ${peekTriggerBtn}
       ${showExp ? renderExplanation(q, userAns) : ''}
       <div class="card-actions">
         <button class="btn btn-outline" ${isFirstNav?'disabled':''} onclick="moveQ(-1)">◀ ${SESSION.graded && SESSION.wrongOnlyView?'이전 오답':'이전'}</button>
         ${midBtn}
         <button class="btn btn-pri" ${isLastNav?'disabled':''} onclick="moveQ(1)">${SESSION.graded && SESSION.wrongOnlyView?'다음 오답':'다음'} ▶</button>
       </div>
+      ${isDrill ? `<div class="swipe-hint">↔ 좌우 슬라이드로 이전/다음 문제 이동 · 우측 ✕ 보기 소거</div>` : ''}
     </div>`;
 }
 
@@ -3250,7 +3348,7 @@ function importJsonFile(ev) {
 
 function exportJsonBackup() {
   const blob = new Blob([JSON.stringify({
-    version: '12.9.2',
+    version: '12.9.3',
     exportedAt: new Date().toISOString(),
     aiQuestions: STATE.aiQuestions,
     aiReflexCards: STATE.aiReflexCards,
@@ -3271,7 +3369,7 @@ function exportJsonBackup() {
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `toeic_p5_v12_9_2_backup_${todayKey()}.json`;
+  a.download = `toeic_p5_v12_9_3_backup_${todayKey()}.json`;
   a.click();
 }
 
@@ -3299,7 +3397,7 @@ function downloadIndexHtml() {
 }
 
 function downloadSwJs() {
-  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-2-final';
+  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-3-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
@@ -3344,6 +3442,7 @@ function render() {
   else if (STATE.tab === 'review') app.innerHTML = renderReview();
   else if (STATE.tab === 'stats') app.innerHTML = renderStats();
   else if (STATE.tab === 'settings') app.innerHTML = renderSettings();
+  bindDrillSwipeGesture();
   syncOptFirstCountdown();
 }
 
