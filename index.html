@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
 <meta name="theme-color" content="#4f46e5"/>
-<title>TOEIC Part 5 마스터 v12.9.8 Final</title>
+<title>TOEIC Part 5 마스터 v12.9.9 Final</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet"/>
@@ -143,7 +143,7 @@ body.dark .chunk{border-color:#475569}
 <body>
 <div class="topbar">
   <div class="brand">
-    <span class="ver-pill">v12.9.8 Final</span>
+    <span class="ver-pill">v12.9.9 Final</span>
     <span class="brand-title">TOEIC Part 5 마스터</span>
     <span class="pill ok" id="netBadge">🟢 오프라인 OK</span>
     <span class="pill" id="saveBadge">💾 저장됨</span>
@@ -267,6 +267,8 @@ let STATE = {
   memoWrongMap: {},
   memoStarMap: {},
   memoStreakMap: {},
+  memoStreakDateMap: {},
+  memoSpeedCut: 1.5,
   drillOptFirst: true,
   drillPeekAnswer: false,
   reflexOptBlind: true,
@@ -538,6 +540,8 @@ async function loadAll() {
       Object.assign(STATE.memoWrongMap, lsData.memoWrongMap || {});
       Object.assign(STATE.memoStarMap, lsData.memoStarMap || {});
       Object.assign(STATE.memoStreakMap, lsData.memoStreakMap || {});
+      Object.assign(STATE.memoStreakDateMap, lsData.memoStreakDateMap || {});
+      if (lsData.memoSpeedCut === 1.5 || lsData.memoSpeedCut === 2.5) STATE.memoSpeedCut = lsData.memoSpeedCut;
       if (typeof lsData.drillOptFirst === 'boolean') STATE.drillOptFirst = lsData.drillOptFirst;
       if (typeof lsData.drillPeekAnswer === 'boolean') STATE.drillPeekAnswer = lsData.drillPeekAnswer;
       if (typeof lsData.reflexOptBlind === 'boolean') STATE.reflexOptBlind = lsData.reflexOptBlind;
@@ -555,6 +559,8 @@ async function loadAll() {
     STATE.memoWrongMap = STATE.memoWrongMap || {};
     STATE.memoStarMap = STATE.memoStarMap || {};
     STATE.memoStreakMap = STATE.memoStreakMap || {};
+    STATE.memoStreakDateMap = STATE.memoStreakDateMap || {};
+    if (STATE.memoSpeedCut !== 1.5 && STATE.memoSpeedCut !== 2.5) STATE.memoSpeedCut = 1.5;
     if (typeof STATE.drillOptFirst !== 'boolean') STATE.drillOptFirst = true;
     if (typeof STATE.drillPeekAnswer !== 'boolean') STATE.drillPeekAnswer = false;
     if (typeof STATE.reflexOptBlind !== 'boolean') STATE.reflexOptBlind = true;
@@ -937,6 +943,13 @@ function revealMemoOptsNow() {
   clearInterval(_MEMO_OPT_TIMER);
   _MEMO_OPT_TIMER = null;
   render();
+}
+
+function toggleMemoSpeedCut() {
+  STATE.memoSpeedCut = STATE.memoSpeedCut === 1.5 ? 2.5 : 1.5;
+  saveAll();
+  render();
+  toast(`⏱️ 즉시 정답 기준: ${STATE.memoSpeedCut}초 이내`);
 }
 
 function toggleMemoOptBlind() {
@@ -2129,6 +2142,7 @@ let MEMO_QUIZ = {
   lastPass: false,
   lastGraduated: false,
   lastStreak: 0,
+  lastMasteryNote: '',
   optRevealTs: 0,
   retryIds: [],
   curOpts: [],
@@ -2447,7 +2461,10 @@ function recordMemoQuizOutcome(isOk, isPass = false) {
     ? (MEMO_QUIZ.optRevealTs || Date.now())
     : (MEMO_QUIZ.optBlindStart || Date.now());
   const reactSec = Math.max(0.1, Number(((Date.now() - baseTs) / 1000).toFixed(1)));
-  const isSlow = Boolean(isOk && !isPass && !isTyping && reactSec > 4.0);
+  const speedCut = (STATE.memoSpeedCut === 2.5) ? 2.5 : 1.5;
+  const isSlow = Boolean(isOk && !isPass && !isTyping && reactSec > speedCut);
+  const isRepeatRound = (MEMO_QUIZ.round || 1) > 1;
+  const isRetryItem = Boolean(item && item._isRetry);
 
   MEMO_QUIZ.answered = true;
   MEMO_QUIZ.lastOk = isOk;
@@ -2455,24 +2472,40 @@ function recordMemoQuizOutcome(isOk, isPass = false) {
   MEMO_QUIZ.lastSec = reactSec;
   MEMO_QUIZ.lastSlow = isSlow;
   MEMO_QUIZ.lastGraduated = false;
+  MEMO_QUIZ.lastMasteryNote = '';
 
   STATE.memoStreakMap = STATE.memoStreakMap || {};
+  STATE.memoStreakDateMap = STATE.memoStreakDateMap || {};
+  const today = todayKey();
 
   if (isOk && !isSlow) {
     MEMO_QUIZ.okCnt++;
     if (item) {
-      const nextStreak = (STATE.memoStreakMap[item.splitId] || 0) + 1;
-      STATE.memoStreakMap[item.splitId] = nextStreak;
-      MEMO_QUIZ.lastStreak = nextStreak;
-      if (STATE.memoWrongMap[item.splitId]) {
-        STATE.memoWrongMap[item.splitId]--;
-        if (STATE.memoWrongMap[item.splitId] <= 0) delete STATE.memoWrongMap[item.splitId];
-      }
-      if (MEMO_MODE !== 'classify' && (MEMO_QUIZ.autoMaster || nextStreak >= 3)) {
-        STATE.memoMastered[item.parentId] = true;
-        if (nextStreak >= 3) {
-          MEMO_QUIZ.lastGraduated = true;
-          toast('🎓 3연속 4초 이내 정답! 자동 암기 졸업!');
+      const curStreak = STATE.memoStreakMap[item.splitId] || 0;
+      if (isRepeatRound) {
+        MEMO_QUIZ.lastStreak = curStreak;
+        MEMO_QUIZ.lastMasteryNote = '반복 회차(숙련도 미반영)';
+      } else if (isRetryItem) {
+        MEMO_QUIZ.lastStreak = curStreak;
+        MEMO_QUIZ.lastMasteryNote = '세션 재출제(숙련도 미반영)';
+      } else if (STATE.memoStreakDateMap[item.splitId] === today) {
+        MEMO_QUIZ.lastStreak = curStreak;
+        MEMO_QUIZ.lastMasteryNote = `오늘 이미 반영됨 (${Math.min(3, curStreak)}/3)`;
+      } else {
+        const nextStreak = curStreak + 1;
+        STATE.memoStreakMap[item.splitId] = nextStreak;
+        STATE.memoStreakDateMap[item.splitId] = today;
+        MEMO_QUIZ.lastStreak = nextStreak;
+        if (STATE.memoWrongMap[item.splitId]) {
+          STATE.memoWrongMap[item.splitId]--;
+          if (STATE.memoWrongMap[item.splitId] <= 0) delete STATE.memoWrongMap[item.splitId];
+        }
+        if (MEMO_MODE !== 'classify' && (MEMO_QUIZ.autoMaster || nextStreak >= 3)) {
+          STATE.memoMastered[item.parentId] = true;
+          if (nextStreak >= 3) {
+            MEMO_QUIZ.lastGraduated = true;
+            toast(`🎓 3일 연속 ${speedCut}초 이내 정답! 자동 암기 졸업!`);
+          }
         }
       }
       saveAll();
@@ -2481,9 +2514,13 @@ function recordMemoQuizOutcome(isOk, isPass = false) {
     MEMO_QUIZ.okCnt++;
     MEMO_QUIZ.slowCnt = (MEMO_QUIZ.slowCnt || 0) + 1;
     if (item) {
-      STATE.memoStreakMap[item.splitId] = 0;
-      MEMO_QUIZ.lastStreak = 0;
-      STATE.memoWrongMap[item.splitId] = Math.max(1, STATE.memoWrongMap[item.splitId] || 0);
+      if (!isRepeatRound && !isRetryItem) {
+        STATE.memoStreakMap[item.splitId] = 0;
+        MEMO_QUIZ.lastStreak = 0;
+        STATE.memoWrongMap[item.splitId] = Math.max(1, STATE.memoWrongMap[item.splitId] || 0);
+      } else {
+        MEMO_QUIZ.lastStreak = STATE.memoStreakMap[item.splitId] || 0;
+      }
       if (!MEMO_QUIZ.wrongItems.some(w => w.splitId === item.splitId)) {
         MEMO_QUIZ.wrongItems.push({ ...item, _reason: 'slow', _sec: reactSec });
       }
@@ -2492,16 +2529,20 @@ function recordMemoQuizOutcome(isOk, isPass = false) {
   } else {
     MEMO_QUIZ.badCnt++;
     if (item) {
-      STATE.memoStreakMap[item.splitId] = 0;
-      MEMO_QUIZ.lastStreak = 0;
-      STATE.memoWrongMap[item.splitId] = (STATE.memoWrongMap[item.splitId] || 0) + 1;
+      if (!isRepeatRound) {
+        STATE.memoStreakMap[item.splitId] = 0;
+        MEMO_QUIZ.lastStreak = 0;
+        STATE.memoWrongMap[item.splitId] = (STATE.memoWrongMap[item.splitId] || 0) + 1;
+      } else {
+        MEMO_QUIZ.lastStreak = STATE.memoStreakMap[item.splitId] || 0;
+      }
       saveAll();
       if (!MEMO_QUIZ.wrongItems.some(w => w.splitId === item.splitId)) {
         MEMO_QUIZ.wrongItems.push({ ...item, _reason: isPass ? 'pass' : 'wrong', _sec: reactSec });
       }
       if (!MEMO_QUIZ.retryIds.includes(item.splitId)) {
         MEMO_QUIZ.retryIds.push(item.splitId);
-        MEMO_QUIZ.deck.push(item); // 세션 끝 재출제!
+        MEMO_QUIZ.deck.push({ ...item, _isRetry: true }); // 세션 끝 재출제(숙련도 제외)!
       }
     }
   }
@@ -2592,6 +2633,9 @@ function renderMemoQuizView() {
         <button class="btn ${MEMO_QUIZ.onlyUnmastered?'btn-pri':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.onlyUnmastered=!MEMO_QUIZ.onlyUnmastered;render()">${MEMO_QUIZ.onlyUnmastered ? '🎯 미암기만 출제 ON' : '📋 전체 항목 출제'}</button>
         <button class="btn ${MEMO_QUIZ.autoMaster?'btn-ok':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.autoMaster=!MEMO_QUIZ.autoMaster;render()">${MEMO_QUIZ.autoMaster ? '✅ 맞히면 자동 암기체크' : '⬜ 수동 체크 유지'}</button>
       </div>` : ''}
+      <div class="row" style="gap:6px;margin-bottom:10px">
+        <button class="btn btn-sub" style="flex:1;padding:7px 8px;font-size:12px" onclick="toggleMemoSpeedCut()">⏱️ 즉시 정답 컷: <b style="color:var(--pri)">${STATE.memoSpeedCut === 2.5 ? '2.5초 (여유)' : '1.5초 (초고속)'}</b> · 터치로 전환</button>
+      </div>
       ${MEMO_MODE === 'quiz' ? `<div class="row" style="gap:6px;margin-bottom:12px">
         <button class="btn ${MEMO_QUIZ.dir==='en2ko'?'btn-indigo':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.dir='en2ko';render()">영어 → 뜻 맞히기</button>
         <button class="btn ${MEMO_QUIZ.dir==='ko2en'?'btn-indigo':'btn-sub'}" style="flex:1;padding:7px 8px;font-size:12px" onclick="MEMO_QUIZ.dir='ko2en';render()">뜻 → 영어 꺼내기 (고효율)</button>
@@ -2706,10 +2750,12 @@ function renderMemoQuizView() {
       <div style="background:${MEMO_QUIZ.lastOk?(MEMO_QUIZ.lastSlow?'var(--warn-bg)':'var(--ok-bg)'):'var(--bad-bg)'};color:${MEMO_QUIZ.lastOk?(MEMO_QUIZ.lastSlow?'var(--warn)':'var(--ok)'):'var(--bad)'};padding:11px 13px;border-radius:11px;font-size:13px;font-weight:700;margin:10px 0">
         ${MEMO_QUIZ.lastOk
           ? (MEMO_QUIZ.lastSlow
-              ? `⚠️ 정답이지만 지연 (${MEMO_QUIZ.lastSec}초 > 4초) → 약점 유지 · 숙련도 초기화`
+              ? `⚠️ 정답이지만 지연 (${MEMO_QUIZ.lastSec}초 > ${STATE.memoSpeedCut === 2.5 ? 2.5 : 1.5}초) → 약점 유지${(MEMO_QUIZ.round||1)>1?' (반복 회차)':' · 숙련도 초기화'}`
               : (MEMO_QUIZ.lastGraduated
-                  ? `🎓 즉시 정답 (${MEMO_QUIZ.lastSec}초) · 3연속 달성 자동 암기 졸업!`
-                  : `✅ 즉시 정답 (${MEMO_QUIZ.lastSec}초) · 🔥 숙련도 ${Math.min(3, MEMO_QUIZ.lastStreak || 1)}/3`))
+                  ? `🎓 즉시 정답 (${MEMO_QUIZ.lastSec}초) · 3일 연속 달성 자동 암기 졸업!`
+                  : (MEMO_QUIZ.lastMasteryNote
+                      ? `✅ 즉시 정답 (${MEMO_QUIZ.lastSec}초) · ${MEMO_QUIZ.lastMasteryNote}`
+                      : `✅ 즉시 정답 (${MEMO_QUIZ.lastSec}초) · 🔥 숙련도 ${Math.min(3, MEMO_QUIZ.lastStreak || 1)}/3`)))
           : (MEMO_QUIZ.lastPass
               ? `🤷 패스 처리 · 약점 등록 + 세션 끝 재출제`
               : `❌ 오답 (${MEMO_QUIZ.lastSec}초) · 약점 등록 + 세션 끝 재출제`)}<br/>
@@ -3692,6 +3738,8 @@ function importJsonFile(ev) {
         Object.assign(STATE.memoWrongMap, data.state.memoWrongMap || {});
         Object.assign(STATE.memoStarMap, data.state.memoStarMap || {});
         Object.assign(STATE.memoStreakMap, data.state.memoStreakMap || {});
+        Object.assign(STATE.memoStreakDateMap, data.state.memoStreakDateMap || {});
+        if (data.state.memoSpeedCut === 1.5 || data.state.memoSpeedCut === 2.5) STATE.memoSpeedCut = data.state.memoSpeedCut;
         if (typeof data.state.drillOptFirst === 'boolean') STATE.drillOptFirst = data.state.drillOptFirst;
         if (typeof data.state.drillPeekAnswer === 'boolean') STATE.drillPeekAnswer = data.state.drillPeekAnswer;
         if (typeof data.state.reflexOptBlind === 'boolean') STATE.reflexOptBlind = data.state.reflexOptBlind;
@@ -3712,7 +3760,7 @@ function importJsonFile(ev) {
 
 function exportJsonBackup() {
   const blob = new Blob([JSON.stringify({
-    version: '12.9.8',
+    version: '12.9.9',
     exportedAt: new Date().toISOString(),
     aiQuestions: STATE.aiQuestions,
     aiReflexCards: STATE.aiReflexCards,
@@ -3727,6 +3775,8 @@ function exportJsonBackup() {
       memoWrongMap: STATE.memoWrongMap,
       memoStarMap: STATE.memoStarMap,
       memoStreakMap: STATE.memoStreakMap,
+      memoStreakDateMap: STATE.memoStreakDateMap,
+      memoSpeedCut: STATE.memoSpeedCut,
       drillOptFirst: STATE.drillOptFirst,
       drillPeekAnswer: STATE.drillPeekAnswer,
       reflexOptBlind: STATE.reflexOptBlind,
@@ -3737,7 +3787,7 @@ function exportJsonBackup() {
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `toeic_p5_v12_9_8_backup_${todayKey()}.json`;
+  a.download = `toeic_p5_v12_9_9_backup_${todayKey()}.json`;
   a.click();
 }
 
@@ -3765,7 +3815,7 @@ function downloadIndexHtml() {
 }
 
 function downloadSwJs() {
-  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-8-final';
+  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-9-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
