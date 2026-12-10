@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
 <meta name="theme-color" content="#4f46e5"/>
-<title>TOEIC Part 5 마스터 v12.9.9 Final</title>
+<title>TOEIC Part 5 마스터 v13.0 Final</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet"/>
@@ -80,6 +80,15 @@ body.focus-mode .brand-title,body.focus-mode #netBadge,body.focus-mode #saveBadg
 .opt.sel{border-color:var(--pri);background:var(--pri-bg)}
 .opt.correct{border-color:var(--ok-border);background:var(--ok-bg);color:var(--ok)}
 .opt.wrong{border-color:var(--bad-border);background:var(--bad-bg);color:var(--bad)}
+.exp-acc{border:1px solid var(--border);border-radius:12px;background:var(--bg);margin-bottom:10px;overflow:hidden}
+.exp-acc>summary{list-style:none;padding:11px 13px;font-size:13px;font-weight:800;color:var(--text);cursor:pointer;display:flex;align-items:center;justify-content:space-between;user-select:none}
+.exp-acc>summary::-webkit-details-marker{display:none}
+.exp-acc>summary::after{content:'▼';font-size:10px;color:var(--sub);transition:transform .15s}
+.exp-acc[open]>summary::after{transform:rotate(180deg)}
+.exp-acc-body{padding:0 12px 12px}
+.drill-float-nav{position:fixed;bottom:var(--nav-h);left:0;right:0;z-index:28;background:var(--card);border-top:1px solid var(--border);padding:7px 14px;display:flex;align-items:center;justify-content:center;gap:8px;box-shadow:0 -2px 10px rgba(15,23,42,.06)}
+.drill-float-nav-inner{max-width:720px;width:100%;display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center}
+body.has-float-nav{padding-bottom:142px}
 .exp-box{border-top:1.5px dashed var(--border);margin-top:16px;padding-top:16px}
 .exp-rule{background:var(--pri-bg);border-left:4px solid var(--pri);padding:12px 14px;border-radius:11px;font-size:14px;font-weight:700;margin-bottom:12px;color:var(--text);line-height:1.6}
 .exp-clue{background:var(--warn-bg);border-left:4px solid #f59e0b;padding:10px 13px;border-radius:10px;font-size:13.5px;font-weight:700;color:var(--warn);margin-bottom:12px}
@@ -143,14 +152,13 @@ body.dark .chunk{border-color:#475569}
 <body>
 <div class="topbar">
   <div class="brand">
-    <span class="ver-pill">v12.9.9 Final</span>
+    <span class="ver-pill">v13.0 Final</span>
     <span class="brand-title">TOEIC Part 5 마스터</span>
     <span class="pill ok" id="netBadge">🟢 오프라인 OK</span>
     <span class="pill" id="saveBadge">💾 저장됨</span>
   </div>
   <div class="row" style="gap:5px">
     <button class="icon-btn" onclick="toggleBlind()" id="blindBtn" title="3초 지문 블라인드 모드">👁️</button>
-    <button class="icon-btn" onclick="toggleFullscreen()" id="fsBtn" title="전체화면 집중 모드">⛶</button>
     <button class="icon-btn" onclick="toggleDark()" title="다크모드">🌙</button>
   </div>
 </div>
@@ -445,8 +453,26 @@ function sanitizeQuestion(raw) {
       return { text: txt, ko: c.ko || '', role: isB ? 'CLUE' : (c.role || 'MOD'), tip, isBlank: isB };
     });
   }
+  // Clean mechanical AI boilerplate from optReasons
+  ['A','B','C','D'].forEach(k => {
+    if (q.optReasons[k]) {
+      q.optReasons[k] = String(q.optReasons[k])
+        .replace(/\s*\(해당\s*빈칸의\s*품사\s*및\s*문맥\s*조건에[^)]*\)?/g, '')
+        .replace(/\s*\(문법\s*및\s*문맥\s*조건[^)]*\)?/g, '')
+        .trim();
+    }
+  });
   q.fullKo = q.fullKo || q.chunks.map(c => c.ko).filter(Boolean).join(' ');
-  q.quickRule = q.quickRule || '빈칸 앞뒤 문법 구조와 핵심 단서를 먼저 포착하세요.';
+  const rawRule = String(q.quickRule || '').trim();
+  const isDummyRule = !rawRule || /핵심\s*단서\s*공식|문법\s*및\s*문맥\s*결정\s*공식|정답\s*결정\s*공식/.test(rawRule);
+  if (isDummyRule) {
+    const ansReason = (q.optReasons[q.answer] || '').replace(/^정답:\s*/, '').trim();
+    q.quickRule = ansReason
+      ? `${q.options[q.answer]} (${q.optPos[q.answer]}) → ${ansReason}`
+      : `정답: ${q.options[q.answer]} (${q.optMeanings[q.answer]})`;
+  } else {
+    q.quickRule = rawRule;
+  }
   q.approach = q.approach || '1) 품사·구조 확인 → 2) 오답 소거 → 3) 정답 확정';
   q.tip = q.tip || '빈칸 앞뒤 2단어 짝꿍부터 스캔하면 3초 컷이 가능합니다.';
   q.collocation = q.collocation || { phrase: ansWord, meaning: q.optMeanings[q.answer] || '' };
@@ -677,7 +703,7 @@ function toggleFullscreen() {
   const isFocus = document.body.classList.toggle('focus-mode');
   const fsBtn = document.getElementById('fsBtn');
   if (fsBtn) {
-    fsBtn.textContent = isFocus ? '🗗' : '⛶';
+    fsBtn.textContent = isFocus ? '🖥️ 집중 모드 ON (해제)' : '🖥️ 전체화면 집중 모드 켜기';
     fsBtn.classList.toggle('active', isFocus);
   }
   try {
@@ -693,7 +719,7 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && document.body.classList.contains('focus-mode')) {
     document.body.classList.remove('focus-mode');
     const fsBtn = document.getElementById('fsBtn');
-    if (fsBtn) { fsBtn.textContent = '⛶'; fsBtn.classList.remove('active'); }
+    if (fsBtn) { fsBtn.textContent = '🖥️ 전체화면 집중 모드 켜기'; fsBtn.classList.remove('active'); }
   }
 });
 
@@ -1405,12 +1431,8 @@ function splitChunkForReading(chunk, ansWord) {
 }
 
 function getDisplayChunks(q) {
-  const ansWord = (q.options && q.options[q.answer]) || '';
-  const out = [];
-  (q.chunks || []).forEach(c => {
-    splitChunkForReading(c, ansWord).forEach(sc => out.push(sc));
-  });
-  return out;
+  // Keep each chunk's original English, Korean translation, and grammatical role intact without headless splits
+  return (q.chunks || []).filter(c => c && (c.text || '').trim());
 }
 
 function openChunkModal(qId, chunkIdx) {
@@ -1536,13 +1558,21 @@ function renderExplanation(q, userAns) {
     ${blindClueBox}
     ${wrongBanner}
     <div class="exp-ko">🇰🇷 <b>전체 문장 해석:</b> ${esc(q.fullKo)}</div>
-    <div style="font-size:12px;font-weight:700;color:var(--sub)">🧩 직독직해 청크 (터치하면 낱단어 분해)</div>
-    <div class="chunks">${chunkHtml}</div>
-    <div style="font-size:12px;font-weight:700;color:var(--sub);margin-bottom:6px">📋 4지선다 품사 · 뜻 · 명확한 근거</div>
-    ${optList}
-    <div style="background:var(--warn-bg);color:var(--warn);padding:9px 11px;border-radius:9px;font-size:12.5px;font-weight:600;margin-top:8px">
-      ⚡ 실전 3초 접근법: ${esc(q.approach)}<br/>📌 기출 함정 팁: ${esc(q.tip)}
-    </div>
+    <details class="exp-acc">
+      <summary>🧩 직독직해 청크 보기 (${dChunks.length}개 · 터치 시 낱단어 분해)</summary>
+      <div class="exp-acc-body">
+        <div class="chunks" style="margin:4px 0 0">${chunkHtml}</div>
+      </div>
+    </details>
+    <details class="exp-acc">
+      <summary>📋 4지선다 품사 · 뜻 · 근거 & 3초 접근법 보기</summary>
+      <div class="exp-acc-body">
+        ${optList}
+        <div style="background:var(--warn-bg);color:var(--warn);padding:9px 11px;border-radius:9px;font-size:12.5px;font-weight:600;margin-top:8px">
+          ⚡ 실전 3초 접근법: ${esc(q.approach)}<br/>📌 기출 함정 팁: ${esc(q.tip)}
+        </div>
+      </div>
+    </details>
     <div class="colloc-card">
       <div><div style="font-size:11px;font-weight:800;color:var(--warn);margin-bottom:2px">🏷️ 핵심 콜로케이션</div><div style="font-size:13.5px;font-weight:700">${esc(q.collocation.phrase)} — <span style="font-weight:500;color:var(--sub)">${esc(q.collocation.meaning)}</span></div></div>
       <button class="btn btn-indigo" style="padding:8px 12px;font-size:12px;white-space:nowrap" onclick="saveChunkById('${q.id}')">+ 청크장</button>
@@ -1818,7 +1848,12 @@ function renderPractice() {
         <button class="btn btn-pri" ${isLastNav?'disabled':''} onclick="moveQ(1)">${SESSION.graded && SESSION.wrongOnlyView?'다음 오답':'다음'} ▶</button>
       </div>
       ${isDrill ? `<div class="swipe-hint">↔ 좌우 슬라이드로 이전/다음 문제 이동 · 우측 ✕ 보기 소거</div>` : ''}
-    </div>`;
+    </div>
+    ${isDrill ? `<div class="drill-float-nav"><div class="drill-float-nav-inner">
+      <button class="btn btn-outline" style="padding:9px 10px;font-size:13px" ${isFirstNav?'disabled':''} onclick="moveQ(-1)">◀ 이전</button>
+      <span class="badge" style="padding:5px 10px">${SESSION.idx+1} / ${SESSION.list.length}</span>
+      <button class="btn btn-pri" style="padding:9px 10px;font-size:13px" ${isLastNav?'disabled':''} onclick="moveQ(1)">다음 ▶</button>
+    </div></div>` : ''}`;
 }
 
 function openSolvedVault() {
@@ -3206,7 +3241,13 @@ function renderSettings() {
   const catOptions = CATS.map(c => `<option value="${c.id}">${c.id==='all'?'⚖️ ETS 실전 비율(문법15:어휘15) 균형 생성':c.name}</option>`).join('');
   const modelOpts = MODEL_CANDIDATES.map(m => `<option value="${m}" ${STATE.model===m?'selected':''}>${m}</option>`).join('');
 
-  return `<div class="card">
+  return `<div class="card" style="padding:13px 16px">
+      <div class="row">
+        <div><b>🖥️ 화면 집중 모드</b><div style="font-size:12px;color:var(--sub)">상단 배지를 숨기고 문제 화면을 넓게 봅니다.</div></div>
+        <button class="icon-btn" id="fsBtn" onclick="toggleFullscreen()">${document.body.classList.contains('focus-mode') ? '🖥️ 집중 모드 ON (해제)' : '🖥️ 전체화면 집중 모드 켜기'}</button>
+      </div>
+    </div>
+    <div class="card">
       <div class="row">
         <h3 style="margin:0">🏭 AI 무결점 문제 팩토리</h3>
         <span class="badge">총 ${allQs.length}제 보유</span>
@@ -3760,7 +3801,7 @@ function importJsonFile(ev) {
 
 function exportJsonBackup() {
   const blob = new Blob([JSON.stringify({
-    version: '12.9.9',
+    version: '13.0',
     exportedAt: new Date().toISOString(),
     aiQuestions: STATE.aiQuestions,
     aiReflexCards: STATE.aiReflexCards,
@@ -3787,7 +3828,7 @@ function exportJsonBackup() {
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `toeic_p5_v12_9_9_backup_${todayKey()}.json`;
+  a.download = `toeic_p5_v13_0_backup_${todayKey()}.json`;
   a.click();
 }
 
@@ -3815,7 +3856,7 @@ function downloadIndexHtml() {
 }
 
 function downloadSwJs() {
-  const sw = `const CACHE_NAME = 'toeic-p5-master-v12-9-9-final';
+  const sw = `const CACHE_NAME = 'toeic-p5-master-v13-0-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
@@ -3860,6 +3901,7 @@ function render() {
   else if (STATE.tab === 'review') app.innerHTML = renderReview();
   else if (STATE.tab === 'stats') app.innerHTML = renderStats();
   else if (STATE.tab === 'settings') app.innerHTML = renderSettings();
+  document.body.classList.toggle('has-float-nav', STATE.tab === 'practice' && PRACTICE_ACTIVE && STATE.mode === 'drill');
   bindDrillSwipeGesture();
   syncOptFirstCountdown();
   syncReflexOptBlindCountdown();
