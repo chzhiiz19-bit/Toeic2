@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
 <meta name="theme-color" content="#4f46e5"/>
-<title>TOEIC Part 5 마스터 v13.1 Final</title>
+<title>TOEIC Part 5 마스터 v13.2 Final</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet"/>
@@ -154,7 +154,7 @@ body.dark .chunk{border-color:#475569}
 <body>
 <div class="topbar">
   <div class="brand">
-    <span class="ver-pill">v13.1 Final</span>
+    <span class="ver-pill">v13.2 Final</span>
     <span class="brand-title">TOEIC Part 5 마스터</span>
     <span class="pill ok" id="netBadge">🟢 오프라인 OK</span>
     <span class="pill" id="saveBadge">💾 저장됨</span>
@@ -334,7 +334,8 @@ let GEN_STATE = {
   progress: '',
   logs: [],
   wakeLock: null,
-  twinBusyId: null
+  twinBusyId: null,
+  resplitBusyId: null
 };
 
 let REVIEW_SEARCH = '';
@@ -1437,6 +1438,10 @@ function getDisplayChunks(q) {
   return (q.chunks || []).filter(c => c && (c.text || '').trim());
 }
 
+function hasLongChunks(q) {
+  return Boolean(q && Array.isArray(q.chunks) && q.chunks.some(c => c && String(c.text || '').trim().split(/\s+/).length >= 6));
+}
+
 function openChunkModal(qId, chunkIdx) {
   const q = getAllQuestions().find(x => x.id === qId);
   if (!q) return;
@@ -1633,8 +1638,12 @@ function renderExplanation(q, userAns) {
     ${wrongBanner}
     <div class="exp-ko">🇰🇷 <b>전체 문장 해석:</b> ${esc(q.fullKo)}</div>
     <details class="exp-acc">
-      <summary>🧩 직독직해 청크 보기 (${dChunks.length}개 · 터치 시 낱단어 분해)</summary>
+      <summary>🧩 직독직해 청크 보기 (${dChunks.length}개 · 터치 시 낱단어 분해)${hasLongChunks(q) ? ' · ✂️ 재분할 가능' : ''}</summary>
       <div class="exp-acc-body">
+        ${(hasLongChunks(q) && STATE.aiQuestions.some(x => x.id === q.id)) ? `
+          <button class="btn btn-warn" style="width:100%;padding:8px 10px;font-size:12px;margin-bottom:8px" ${GEN_STATE.resplitBusyId===q.id?'disabled':''} onclick="resplitQuestionChunks('${q.id}')">
+            ${GEN_STATE.resplitBusyId===q.id ? '⏳ 2~4단어 청크로 재분할 중...' : '✂️ 이 문장 2~4단어 청크로 재분할 (AI)'}
+          </button>` : ''}
         <div class="chunks" style="margin:4px 0 0">${chunkHtml}</div>
       </div>
     </details>
@@ -3335,6 +3344,11 @@ function renderSettings() {
         <button class="btn btn-pri" ${GEN_STATE.busy?'disabled':''} onclick="generateQuestionsBatch(10)">+10제 생성</button>
         <button class="btn btn-ok" ${GEN_STATE.busy?'disabled':''} onclick="generateQuestionsBatch(30)">+30제 (1회분)</button>
       </div>
+      ${(() => {
+        const longAiCnt = (STATE.aiQuestions || []).filter(hasLongChunks).length;
+        if (!longAiCnt) return '';
+        return `<button class="btn btn-warn" style="width:100%;margin-top:8px;padding:10px;font-size:13px" ${GEN_STATE.busy?'disabled':''} onclick="batchResplitLongAiChunks()">✂️ 기존 AI 문제 긴 청크 일괄 재분할 (${longAiCnt}제)</button>`;
+      })()}
       ${GEN_STATE.busy ? `<button class="btn btn-bad" style="width:100%;margin-top:8px" onclick="GEN_STATE.abort=true">⏹ 생성 중단</button>` : ''}
       ${GEN_STATE.progress ? `<div style="margin-top:8px;font-size:12.5px;font-weight:700;color:var(--pri)">${esc(GEN_STATE.progress)}</div>` : ''}
       ${GEN_STATE.logs.length ? `<div class="console">${esc(GEN_STATE.logs.slice(-14).join('\n'))}</div>` : ''}
@@ -3727,6 +3741,128 @@ async function generateQuestionsBatch(targetCount) {
   toast(`✅ ${added}제 생성 완료!`);
 }
 
+async function resplitQuestionChunks(qid) {
+  if (!STATE.apiKey) {
+    toast('먼저 AI·설정 탭에서 Gemini API 키를 등록하세요!');
+    return;
+  }
+  const idx = STATE.aiQuestions.findIndex(x => x.id === qid);
+  if (idx === -1) {
+    toast('내장 문제는 이미 2~4단어 청크로 최적화되어 있습니다.');
+    return;
+  }
+  const q = STATE.aiQuestions[idx];
+  const ansWord = (q.options && q.options[q.answer]) || '';
+  const filled = String(q.sentence || '').replace(/_{2,}/g, ansWord);
+  GEN_STATE.resplitBusyId = qid;
+  render();
+  toast('✂️ 2~4단어 실전 청크로 재분할 중...');
+  try {
+    const prompt = `다음 토익 Part 5 완성 문장을 초급자 끊어읽기 훈련용 직독직해 청크 배열(JSON 배열만 출력)로 분할하세요.
+완성 문장: ${filled}
+정답 단어(빈칸 자리): ${ansWord}
+전체 해석 참고: ${q.fullKo || ''}
+
+[필수 규칙]
+1. 각 청크(text)는 반드시 2~4단어(최대 5단어 이하)로 짧게 끊어 총 5~8조각으로 나누세요.
+2. 전치사(in/on/at/for/with/by/of/to/before/after/during/upon)·접속사·관계사·to부정사·분사 앞에서 반드시 끊으세요.
+3. 모든 조각을 이어 붙이면 위 완성 문장과 정확히 일치해야 하며, 각 조각마다 정확한 1:1 한국어 직독직해(ko), 문법 역할(role: S/V/O/C/MOD/CLUE), 짧은 팁(tip), 정답 단어 포함 여부(isBlank: true/false)를 작성하세요.
+4. 정답 단어가 포함된 조각만 role을 "CLUE", isBlank를 true로 하세요.
+5. 출력 형식(JSON 배열만): [{"text":"...","ko":"...","role":"S","tip":"...","isBlank":false}]`;
+
+    const raw = await callGeminiSmart(prompt);
+    const arr = parseAiJson(raw);
+    if (!Array.isArray(arr) || arr.length < 3 || !arr.every(c => c && c.text && c.ko)) {
+      throw new Error('청크 분할 형식 검증 실패');
+    }
+    const updated = sanitizeQuestion({ ...q, chunks: arr });
+    STATE.aiQuestions[idx] = updated;
+    if (SESSION.list && SESSION.list[SESSION.idx]?.id === qid) {
+      SESSION.list[SESSION.idx] = updated;
+    }
+    await saveAll();
+    toast(`✅ ${updated.chunks.length}개 짧은 청크로 재분할 완료!`);
+  } catch (e) {
+    toast('❌ 재분할 실패: ' + e.message);
+  } finally {
+    GEN_STATE.resplitBusyId = null;
+    render();
+  }
+}
+
+async function batchResplitLongAiChunks() {
+  if (!STATE.apiKey) {
+    toast('먼저 아래에서 Gemini API 키를 저장하세요!');
+    return;
+  }
+  const targets = (STATE.aiQuestions || []).filter(hasLongChunks);
+  if (!targets.length) {
+    toast('재분할이 필요한 긴 청크 AI 문제가 없습니다!');
+    return;
+  }
+  GEN_STATE.busy = true;
+  GEN_STATE.abort = false;
+  GEN_STATE.logs = [];
+  await requestWakeLock();
+
+  let done = 0;
+  const total = targets.length;
+  logGen(`✂️ 기존 AI 문제 긴 청크 일괄 재분할 시작 (대상 ${total}제)`);
+
+  for (let i = 0; i < total && !GEN_STATE.abort; i += 3) {
+    const slice = targets.slice(i, i + 3);
+    GEN_STATE.progress = `✂️ 청크 재분할 중: ${done} / ${total}제 완료`;
+    render();
+    try {
+      const payload = slice.map(q => ({
+        id: q.id,
+        filled: String(q.sentence || '').replace(/_{2,}/g, (q.options && q.options[q.answer]) || ''),
+        ansWord: (q.options && q.options[q.answer]) || '',
+        fullKo: q.fullKo || ''
+      }));
+      const prompt = `아래 ${slice.length}개 토익 Part 5 완성 문장의 직독직해 청크를 각각 2~4단어(최대 5단어 이하) 짧은 단위로 재분할해 JSON 배열로만 출력하세요.
+[입력 문장 목록]
+${JSON.stringify(payload)}
+
+[필수 규칙]
+1. 각 문장마다 전치사·접속사·관계사·to부정사·분사 앞에서 끊어 5~8조각(조각당 최대 5단어)으로 나누세요.
+2. 각 조각마다 1:1 한국어 직독직해(ko), 역할(role: S/V/O/C/MOD/CLUE), 짧은 팁(tip), 정답 단어 포함 여부(isBlank)를 넣으세요.
+3. 출력 형식(JSON 배열만): [{"id":"원본id","chunks":[{"text":"...","ko":"...","role":"S","tip":"...","isBlank":false}]}]`;
+
+      const raw = await callGeminiSmart(prompt);
+      const parsed = parseAiJson(raw);
+      const resArr = Array.isArray(parsed) ? parsed : [parsed];
+      let batchOk = 0;
+      for (const item of resArr) {
+        if (!item || !item.id || !Array.isArray(item.chunks) || item.chunks.length < 3) continue;
+        const aiIdx = STATE.aiQuestions.findIndex(x => x.id === item.id);
+        if (aiIdx === -1) continue;
+        const updated = sanitizeQuestion({ ...STATE.aiQuestions[aiIdx], chunks: item.chunks });
+        if (updated) {
+          STATE.aiQuestions[aiIdx] = updated;
+          const sesIdx = (SESSION.list || []).findIndex(x => x.id === item.id);
+          if (sesIdx >= 0) SESSION.list[sesIdx] = updated;
+          done++;
+          batchOk++;
+        }
+      }
+      await saveAll();
+      logGen(`✅ 배치 완료 (+${batchOk}제 재분할 · 누적 ${done}/${total}제)`);
+    } catch (e) {
+      logGen(`⚠️ 배치 오류 (건너뜀): ${e.message}`);
+    }
+    if (!GEN_STATE.abort && i + 3 < total) {
+      await new Promise(r => setTimeout(r, 900));
+    }
+  }
+
+  GEN_STATE.busy = false;
+  GEN_STATE.progress = GEN_STATE.abort ? `⏹ 사용자 중단 (${done}/${total}제 완료)` : `✅ 일괄 재분할 완료 (${done}/${total}제)`;
+  releaseWakeLock();
+  render();
+  toast(`✂️ ${done}제 청크 재분할 완료!`);
+}
+
 async function retranslateQuestion(qid) {
   if (!STATE.apiKey) {
     toast('API 키가 필요합니다 (AI·설정 탭에서 등록)');
@@ -3741,7 +3877,7 @@ async function retranslateQuestion(qid) {
 문제: ${q.sentence}
 보기: ${JSON.stringify(q.options)}
 정답: ${q.answer}
-반드시 포함할 필드: optPos(한국어 품사), optMeanings(한국어 뜻), optReasons(정답은 '정답: ...', 오답은 명확한 비문/문맥 탈락 이유), quickRule, fullKo(전체 자연 해석), approach, tip, chunks(배열: text, ko, role, tip, isBlank), wordNotes(객체: 문장 주요 영단어 소문자 -> '품사 · 한국어 뜻').`;
+반드시 포함할 필드: optPos(한국어 품사), optMeanings(한국어 뜻), optReasons(정답은 '정답: ...', 오답은 명확한 비문/문맥 탈락 이유), quickRule, fullKo(전체 자연 해석), approach, tip, chunks(배열: 반드시 2~4단어·최대 5단어 단위로 전치사/접속사/준동사 앞에서 끊은 5~8조각, text, ko, role, tip, isBlank), wordNotes(객체: 문장 주요 영단어 소문자 -> '품사 · 한국어 뜻').`;
     const raw = await callGeminiSmart(p);
     const obj = parseAiJson(raw);
     const merged = sanitizeQuestion({ ...q, ...obj, id: q.id, cat: q.cat, sentence: q.sentence, options: q.options, answer: q.answer });
@@ -3875,7 +4011,7 @@ function importJsonFile(ev) {
 
 function exportJsonBackup() {
   const blob = new Blob([JSON.stringify({
-    version: '13.1',
+    version: '13.2',
     exportedAt: new Date().toISOString(),
     aiQuestions: STATE.aiQuestions,
     aiReflexCards: STATE.aiReflexCards,
@@ -3902,7 +4038,7 @@ function exportJsonBackup() {
   }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `toeic_p5_v13_1_backup_${todayKey()}.json`;
+  a.download = `toeic_p5_v13_2_backup_${todayKey()}.json`;
   a.click();
 }
 
@@ -3930,7 +4066,7 @@ function downloadIndexHtml() {
 }
 
 function downloadSwJs() {
-  const sw = `const CACHE_NAME = 'toeic-p5-master-v13-1-final';
+  const sw = `const CACHE_NAME = 'toeic-p5-master-v13-2-final';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', e => {
